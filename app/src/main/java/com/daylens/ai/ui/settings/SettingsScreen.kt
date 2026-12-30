@@ -355,7 +355,13 @@ private fun AiAndLanguageSection(
                 AiProviderType.entries.forEach { p ->
                     FilterChip(
                         selected = provider == p,
-                        onClick = { provider = p },
+                        onClick = {
+                            provider = p
+                            if (p == AiProviderType.OPENAI_COMPATIBLE) {
+                                if (openAiUrl.isBlank()) openAiUrl = "https://api.openai.com/v1"
+                                if (openAiModel.isBlank()) openAiModel = "gpt-4o-mini"
+                            }
+                        },
                         label = { Text(p.displayName) }
                     )
                 }
@@ -383,6 +389,19 @@ private fun AiAndLanguageSection(
                     modifier = Modifier.fillMaxWidth()
                 )
             } else {
+                Text("Select or type OpenAI model:", style = MaterialTheme.typography.labelSmall)
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    listOf("gpt-4o-mini", "gpt-4o", "gpt-4.1-mini", "gpt-4.1-nano").forEach { preset ->
+                        FilterChip(
+                            selected = openAiModel == preset,
+                            onClick = { openAiModel = preset },
+                            label = { Text(preset, style = MaterialTheme.typography.labelSmall) }
+                        )
+                    }
+                }
                 OutlinedTextField(
                     value = openAiUrl,
                     onValueChange = { openAiUrl = it },
@@ -469,8 +488,13 @@ private fun AiAndLanguageSection(
                     apiKeyInput = typed
                     val k = typed.trim()
                     // Live auto-switch provider based on pasted key format
-                    if (k.startsWith("sk-")) provider = AiProviderType.OPENAI_COMPATIBLE
-                    else if (k.startsWith("AIza")) provider = AiProviderType.GEMINI
+                    if (k.startsWith("sk-", ignoreCase = true)) {
+                        provider = AiProviderType.OPENAI_COMPATIBLE
+                        if (openAiUrl.isBlank()) openAiUrl = "https://api.openai.com/v1"
+                        if (openAiModel.isBlank()) openAiModel = "gpt-4o-mini"
+                    } else if (k.startsWith("AIza", ignoreCase = true)) {
+                        provider = AiProviderType.GEMINI
+                    }
                 },
                 label = {
                     Text(
@@ -512,8 +536,11 @@ private fun AiAndLanguageSection(
                     ) {
                         Text("Test Key")
                     }
-                    TextButton(onClick = { onClearKey(provider) }) {
-                        Text("Clear")
+                    TextButton(
+                        onClick = { onClearKey(provider) },
+                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp)
+                    ) {
+                        Text("Clear", maxLines = 1, softWrap = false)
                     }
                 }
             }

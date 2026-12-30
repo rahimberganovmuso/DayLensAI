@@ -174,8 +174,8 @@ class SettingsViewModel(
             val trimmedKey = newApiKeyInput.trim()
             // Auto-detect provider from key prefix so an OpenAI key never gets sent to Gemini (and vice versa)
             val provider = when {
-                trimmedKey.startsWith("sk-") -> AiProviderType.OPENAI_COMPATIBLE
-                trimmedKey.startsWith("AIza") -> AiProviderType.GEMINI
+                trimmedKey.startsWith("sk-", ignoreCase = true) -> AiProviderType.OPENAI_COMPATIBLE
+                trimmedKey.startsWith("AIza", ignoreCase = true) -> AiProviderType.GEMINI
                 else -> selectedProvider
             }
             if (provider != selectedProvider) {
