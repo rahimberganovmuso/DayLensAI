@@ -359,7 +359,7 @@ private fun AiAndLanguageSection(
                             provider = p
                             if (p == AiProviderType.OPENAI_COMPATIBLE) {
                                 if (openAiUrl.isBlank()) openAiUrl = "https://api.openai.com/v1"
-                                if (openAiModel.isBlank()) openAiModel = "gpt-4o-mini"
+                                if (openAiModel.isBlank()) openAiModel = "gpt-5.4-mini"
                             }
                         },
                         label = { Text(p.displayName) }
@@ -394,7 +394,7 @@ private fun AiAndLanguageSection(
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                     verticalArrangement = Arrangement.spacedBy(4.dp)
                 ) {
-                    listOf("gpt-4o-mini", "gpt-4o", "gpt-4.1-mini", "gpt-4.1-nano").forEach { preset ->
+                    listOf("gpt-5.4-mini", "gpt-5.5", "gpt-5.5-pro", "gpt-4o-mini").forEach { preset ->
                         FilterChip(
                             selected = openAiModel == preset,
                             onClick = { openAiModel = preset },
@@ -491,7 +491,7 @@ private fun AiAndLanguageSection(
                     if (k.startsWith("sk-", ignoreCase = true)) {
                         provider = AiProviderType.OPENAI_COMPATIBLE
                         if (openAiUrl.isBlank()) openAiUrl = "https://api.openai.com/v1"
-                        if (openAiModel.isBlank()) openAiModel = "gpt-4o-mini"
+                        if (openAiModel.isBlank()) openAiModel = "gpt-5.4-mini"
                     } else if (k.startsWith("AIza", ignoreCase = true)) {
                         provider = AiProviderType.GEMINI
                     }

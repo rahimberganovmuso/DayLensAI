@@ -156,7 +156,7 @@ data class AppSettings(
     val aiProviderType: AiProviderType = AiProviderType.GEMINI,
     val geminiModel: String = "gemini-2.5-flash",
     val openAiBaseUrl: String = "https://api.openai.com/v1",
-    val openAiModel: String = "gpt-4o-mini",
+    val openAiModel: String = "gpt-5.4-mini",
     val rubricWeights: RubricWeights = RubricWeights(),
     val dailyStepGoal: Int = 8000,
     val dailyDeepWorkGoalMinutes: Int = 240,

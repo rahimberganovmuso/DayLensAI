@@ -176,12 +176,15 @@ class OpenAiCompatibleProvider(
             )
         }
 
-        val model = modelProvider().trim().ifBlank { "gpt-4o-mini" }
+        val model = modelProvider().trim().ifBlank { "gpt-5.4-mini" }
         val url = if (baseUrl.endsWith("/chat/completions")) baseUrl else "$baseUrl/chat/completions"
 
         val bodyJson = buildJsonObject {
             put("model", model)
-            put("temperature", if (expectJson) 0.2 else 0.5)
+            // GPT-5 family models reject custom temperature values; rely on model default instead
+            if (!model.startsWith("gpt-5", ignoreCase = true)) {
+                put("temperature", if (expectJson) 0.2 else 0.5)
+            }
             if (expectJson) {
                 put("response_format", buildJsonObject {
                     put("type", "json_object")

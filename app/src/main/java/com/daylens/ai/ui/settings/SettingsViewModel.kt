@@ -186,7 +186,7 @@ class SettingsViewModel(
                 provider = provider,
                 geminiModel = geminiModel,
                 openAiBaseUrl = openAiBaseUrl.ifBlank { "https://api.openai.com/v1" },
-                openAiModel = openAiModel.ifBlank { "gpt-4o-mini" }
+                openAiModel = openAiModel.ifBlank { "gpt-5.4-mini" }
             )
             if (trimmedKey.isNotBlank()) {
                 when (provider) {
