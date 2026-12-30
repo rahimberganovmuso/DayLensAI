@@ -1,0 +1,21 @@
+# Gradle & build outputs
+.gradle/
+build/
+**/build/
+
+# Local SDK & machine config (NEVER commit secrets or local paths)
+local.properties
+*.keystore
+*.jks
+google-services.json
+client_secret*.json
+*.env
+
+# Android Studio / IntelliJ
+.idea/
+*.iml
+.navigation/
+captures/
+.externalNativeBuild/
+.cxx/
+output.json

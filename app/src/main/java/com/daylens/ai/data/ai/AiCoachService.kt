@@ -1,0 +1,376 @@
+package com.daylens.ai.data.ai
+
+import com.daylens.ai.data.local.DayLensDatabase
+import com.daylens.ai.data.local.PlanItemEntity
+import com.daylens.ai.data.local.SettingsRepository
+import com.daylens.ai.domain.logging.NaturalLanguageActivityParser
+import com.daylens.ai.domain.logging.ParsedActivityDraft
+import com.daylens.ai.domain.model.ActivityCategories
+import com.daylens.ai.domain.model.AppLanguage
+import com.daylens.ai.domain.model.PlanPriority
+import com.daylens.ai.domain.model.PlanStatus
+import com.daylens.ai.util.Formatters
+import java.time.LocalDate
+import java.time.LocalTime
+
+class AiCoachService(
+    private val db: DayLensDatabase,
+    private val settingsRepository: SettingsRepository,
+    private val router: AiProviderRouter
+) {
+
+    private fun languageInstruction(lang: AppLanguage): String = when (lang) {
+        AppLanguage.UZ -> "Write all natural-language text, explanations, warnings, and coaching advice in natural, clear Uzbek (O'zbek tilida, lotin yozuvida)."
+        AppLanguage.EN -> "Write all natural-language text, explanations, warnings, and coaching advice in clear, direct English."
+        AppLanguage.RU -> "Write all natural-language text, explanations, warnings, and coaching advice in clear, natural Russian (на русском языке)."
+    }
+
+    suspend fun parseNaturalActivityLog(
+        date: LocalDate,
+        rawInput: String
+    ): List<ParsedActivityDraft> {
+        val summary = db.dailySummaryDao().getByDate(date.toString())
+        if (summary?.isPrivateDay == true) {
+            return NaturalLanguageActivityParser.parseOffline(rawInput)
+        }
+        val settings = settingsRepository.current()
+        val categories = settings.customCategories.joinToString(", ")
+
+        val systemPrompt = """
+            You convert natural-language daily activity check-ins into structured JSON rows.
+            Allowed categories: [$categories].
+            Return strictly JSON:
+            {"activities":[{"title":"...","startTime":"HH:mm","endTime":"HH:mm","category":"...","energy":3,"mood":3,"notes":""}]}
+        """.trimIndent()
+
+        val result = router.completeValidatedJson(
+            systemPrompt = systemPrompt,
+            userPrompt = "Current local time: ${LocalTime.now().withSecond(0).withNano(0)}. User input: $rawInput",
+            serializer = AiActivityParseResponse.serializer(),
+            validator = { require(it.activities.isNotEmpty()) { "Activities list empty" } }
+        )
+
+        return result.getOrNull()?.activities
+            ?.takeIf { it.isNotEmpty() }
+            ?: NaturalLanguageActivityParser.parseOffline(rawInput)
+    }
+
+    suspend fun critiqueAndBuildPlan(
+        targetDate: LocalDate,
+        userPlanText: String
+    ): PlanCritiquePayload {
+        val settings = settingsRepository.current()
+        val lang = settings.language
+        val todayIso = LocalDate.now().toString()
+        val todaySummary = db.dailySummaryDao().getByDate(todayIso)
+        val isPrivateContext = todaySummary?.isPrivateDay == true ||
+            db.dailySummaryDao().getByDate(targetDate.toString())?.isPrivateDay == true
+
+        val offlineFallback = {
+            buildDeterministicCritiqueFallback(
+                targetDate = targetDate,
+                rawText = userPlanText,
+                lang = lang,
+                lateStartHour = settings.lateNightStartHour,
+                recentDistractingMinutes = ((todaySummary?.distractingScreenMs ?: 0L) / 60_000L).toInt()
+            )
+        }
+
+        if (isPrivateContext) {
+            return offlineFallback()
+        }
+
+        val recentContext = buildString {
+            appendLine("User targets: Step goal=${settings.dailyStepGoal}, Deep work goal=${settings.dailyDeepWorkGoalMinutes}m, Sleep goal=${settings.dailySleepGoalMinutes}m, Distracting limit=${settings.distractingLimitMinutes}m, Sleep protection starts=${settings.lateNightStartHour}:00.")
+            if (todaySummary != null && !todaySummary.isPrivateDay) {
+                appendLine("Recent stats ($todayIso): Score=${todaySummary.totalScore}/100, Distracting screen=${todaySummary.distractingScreenMs / 60_000L}m, Late-night screen=${todaySummary.lateNightScreenMs / 60_000L}m, Steps=${todaySummary.steps}, Sleep=${todaySummary.sleepMinutes}m.")
+            }
+            appendLine("Allowed categories: ${settings.customCategories.joinToString(", ")}")
+        }
+
+        val systemPrompt = """
+            You are DayLens AI Coach — an honest, supportive productivity & health planner.
+            ${languageInstruction(lang)}
+            Parse the user's plan for $targetDate into structured tasks AND run a rigorous 5-point Plan Critique:
+            1. Total time realism / overbooking (>9-10h of intense tasks or overlapping slots)
+            2. Missing breaks / buffers (>2.5h continuous deep work without 15-30m rest buffer)
+            3. Sleep protection (workload extending past ${"%02d:00".format(settings.lateNightStartHour)} or cutting sleep < 7.5h)
+            4. Low health / movement time (no walk, workout, or stretching block)
+            5. Distracting-habit risks (vulnerable evening/post-study fatigue transitions)
+
+            If the plan is weak or unrealistic, set "isPlanRealistic": false, explain clearly WHY in "critiqueSummary" and populate the specific warning strings in "flags", and provide concrete improved tasks (adding breaks, realistic durations, movement, earlier cutoff) in "suggestedRevisedPlan".
+
+            Return ONLY valid JSON matching this exact schema:
+            {
+              "targetDate": "$targetDate",
+              "isPlanRealistic": false,
+              "critiqueSummary": "...",
+              "flags": {
+                "overbookedWarning": null,
+                "missingBreaksWarning": null,
+                "sleepProtectionWarning": null,
+                "lowHealthWarning": null,
+                "distractionRiskWarning": null
+              },
+              "parsedOriginalPlan": [
+                {"title":"...","startTime":"09:00","endTime":"11:00","durationMinutes":120,"priority":"HIGH","category":"Study/University"}
+              ],
+              "suggestedRevisedPlan": [
+                {"title":"...","startTime":"09:00","endTime":"10:45","durationMinutes":105,"priority":"HIGH","category":"Study/University"}
+              ]
+            }
+        """.trimIndent()
+
+        val userPrompt = "$recentContext\nUser's proposed plan for $targetDate:\n$userPlanText"
+
+        return router.completeValidatedJson(
+            systemPrompt = systemPrompt,
+            userPrompt = userPrompt,
+            serializer = PlanCritiquePayload.serializer(),
+            validator = { payload ->
+                require(payload.parsedOriginalPlan.isNotEmpty() || payload.suggestedRevisedPlan.isNotEmpty()) {
+                    "Plan tasks missing"
+                }
+            }
+        ).map { it.copy(targetDate = targetDate.toString()).validated() }
+            .getOrElse { offlineFallback() }
+    }
+
+    suspend fun replanRestOfDay(
+        date: LocalDate = LocalDate.now(),
+        now: LocalTime = LocalTime.now()
+    ): PlanCritiquePayload {
+        val settings = settingsRepository.current()
+        val lang = settings.language
+        val existingPlans = db.planItemDao().getByDate(date.toString())
+        val remaining = existingPlans.filter {
+            val st = PlanStatus.fromString(it.status)
+            st == PlanStatus.PENDING || st == PlanStatus.SNOOZED
+        }
+
+        val promptDescription = if (remaining.isEmpty()) {
+            "Current time is ${"%02d:%02d".format(now.hour, now.minute)}. My schedule broke down and I have no remaining tasks scheduled—propose a realistic focused recovery schedule for the rest of today until ${settings.lateNightStartHour}:00."
+        } else {
+            val tasksDesc = remaining.joinToString("; ") {
+                "${it.title} (${it.durationMinutes}m, ${it.priority}, originally ${Formatters.formatEpochTime(it.startTimeMs)})"
+            }
+            "Current time is ${"%02d:%02d".format(now.hour, now.minute)}. My schedule broke down. Re-plan ONLY the remaining tasks realistically from now until ${"%02d:00".format(settings.lateNightStartHour)} with buffer breaks, trimming or deferring low-priority overflow: $tasksDesc"
+        }
+
+        return critiqueAndBuildPlan(targetDate = date, userPlanText = promptDescription)
+    }
+
+    suspend fun chatWithCoach(
+        userMessage: String,
+        date: LocalDate = LocalDate.now()
+    ): String {
+        val settings = settingsRepository.current()
+        val lang = settings.language
+        val summary = db.dailySummaryDao().getByDate(date.toString())
+        val isPrivate = summary?.isPrivateDay == true
+
+        if (isPrivate) {
+            return when (lang) {
+                AppLanguage.UZ -> "Maxfiy kun (Private Day) yoqilgan: xom yozuvlar bulutli AI'ga yuborilmaydi. Reja tuzish yoki maxfiy kun rejimini o'chirish orqali to'liq AI maslahat olishingiz mumkin."
+                AppLanguage.RU -> "Включен Приватный день: сырые логи не отправляются в облачный ИИ. Отключите приватный режим для полного анализа или используйте локальное планирование."
+                AppLanguage.EN -> "Private Day is enabled for $date: raw logs are not sent to cloud AI. Disable Private Day on the Today tab if you want cloud coaching on today's logs."
+            }
+        }
+
+        val recentMessages = db.chatMessageDao().getRecent(6).reversed()
+            .joinToString("\n") { "${it.role}: ${it.content.take(240)}" }
+
+        val contextBlock = if (summary != null) {
+            "Today ($date) score=${summary.totalScore}/100, plan=${summary.completedPlanCount}/${summary.totalPlanCount}, productive=${summary.productiveLogMinutes}m, screen=${summary.totalScreenTimeMs / 60_000L}m (distracting=${summary.distractingScreenMs / 60_000L}m), steps=${summary.steps}, sleep=${summary.sleepMinutes}m."
+        } else "Date: $date"
+
+        val systemPrompt = """
+            You are DayLens AI Coach — a concise, insightful personal productivity, digital discipline, and health coach.
+            ${languageInstruction(lang)}
+            Be specific, practical, and honest. Keep responses under 180 words unless asked for detail.
+        """.trimIndent()
+
+        val fullPrompt = "Context: $contextBlock\nRecent conversation:\n$recentMessages\nUser: $userMessage"
+
+        return router.activeProvider().complete(systemPrompt, fullPrompt, expectJson = false)
+            .getOrElse { err ->
+                offlineCoachReply(lang, summary?.totalScore ?: 0, err.message.orEmpty())
+            }
+    }
+
+    suspend fun evaluateSundayReflection(
+        biggestWin: String,
+        biggestTimeLeak: String,
+        habitStatus: String,
+        energyPattern: String,
+        top3NextWeekGoals: String
+    ): String {
+        val lang = settingsRepository.current().language
+        val prompt = """
+            Weekly Sunday 5-Question Reflection:
+            1. Biggest win: $biggestWin
+            2. Biggest time leak: $biggestTimeLeak
+            3. Habit consistency status: $habitStatus
+            4. Energy pattern observed: $energyPattern
+            5. Top 3 goals for next week: $top3NextWeekGoals
+            Provide a sharp weekly coaching synthesis: celebrate the win, diagnose the root cause of the time leak, align tasks with the energy pattern, and sharpen the 3 goals into concrete daily rules.
+        """.trimIndent()
+
+        return chatWithCoach(prompt)
+    }
+
+    fun buildDeterministicCritiqueFallback(
+        targetDate: LocalDate,
+        rawText: String,
+        lang: AppLanguage,
+        lateStartHour: Int = 23,
+        recentDistractingMinutes: Int = 0
+    ): PlanCritiquePayload {
+        val drafts = NaturalLanguageActivityParser.parseOffline(rawText, defaultNow = LocalTime.of(9, 0))
+        val origTasks = if (drafts.isNotEmpty()) {
+            drafts.mapIndexed { index, d ->
+                val start = ParsedActivityDraft.parseHHmm(d.startTime) ?: LocalTime.of((9 + index * 2).coerceAtMost(21), 0)
+                val end = ParsedActivityDraft.parseHHmm(d.endTime) ?: start.plusMinutes(90)
+                val dur = ((end.toSecondOfDay() - start.toSecondOfDay()) / 60).let { if (it > 0) it else 60 }
+                AiParsedTaskJson(
+                    title = d.title,
+                    startTime = d.startTime,
+                    endTime = d.endTime,
+                    durationMinutes = dur,
+                    priority = if (ActivityCategories.isProductiveDeepWork(d.category)) PlanPriority.HIGH.name else PlanPriority.MEDIUM.name,
+                    category = d.category
+                ).normalized()
+            }
+        } else {
+            listOf(
+                AiParsedTaskJson("Deep Focus Block 1", "09:00", "11:00", 120, "HIGH", ActivityCategories.STUDY),
+                AiParsedTaskJson("Walk & Recovery Buffer", "11:00", "11:30", 30, "MEDIUM", ActivityCategories.GYM),
+                AiParsedTaskJson("Project / Coding Block", "14:00", "16:00", 120, "HIGH", ActivityCategories.CODING)
+            )
+        }
+
+        val totalMinutes = origTasks.sumOf { it.durationMinutes }
+        val overbooked = totalMinutes > 540 // > 9 hours
+        val hasLateNight = origTasks.any {
+            val end = ParsedActivityDraft.parseHHmm(it.endTime)
+            val start = ParsedActivityDraft.parseHHmm(it.startTime)
+            (end != null && (end.hour >= lateStartHour || end.hour in 0..5) && end != LocalTime.MIDNIGHT) ||
+                (start != null && (start.hour >= lateStartHour || start.hour in 0..5))
+        }
+        val hasHealth = origTasks.any {
+            it.category.equals(ActivityCategories.GYM, ignoreCase = true) ||
+                it.title.lowercase().let { t -> t.contains("gym") || t.contains("walk") || t.contains("zal") || t.contains("sport") }
+        }
+        val hasLongNoBreak = origTasks.any { it.durationMinutes >= 150 } ||
+            origTasks.zipWithNext().any { (a, b) -> a.endTime == b.startTime && (a.durationMinutes + b.durationMinutes) >= 180 }
+        val distractionRisk = recentDistractingMinutes > 60
+
+        val flags = when (lang) {
+            AppLanguage.UZ -> PlanCritiqueFlags(
+                overbookedWarning = if (overbooked) "Reja haddan tashqari zich (${totalMinutes / 60}s ${totalMinutes % 60}d). Real bajarish uchun zaxira vaqt yetishmaydi." else null,
+                missingBreaksWarning = if (hasLongNoBreak) "Uzluksiz og'ir bloklar orasida 15–20 daqiqalik tanaffus/bufer yo'q." else null,
+                sleepProtectionWarning = if (hasLateNight) "Kechki soat ${"%02d:00".format(lateStartHour)} dan keyingi yuklama uyqu sifatiga zarar yetkazadi." else null,
+                lowHealthWarning = if (!hasHealth) "Rejada jismoniy harakat, yurish yoki sport bloki ko'rinmayapti." else null,
+                distractionRiskWarning = if (distractionRisk) "Bugungi chalg'ituvchi ekran vaqti (${recentDistractingMinutes} daq) yuqori — o'qishdan keyin telefon tuzog'idan ehtiyot bo'ling." else null
+            )
+            AppLanguage.RU -> PlanCritiqueFlags(
+                overbookedWarning = if (overbooked) "План перегружен (${totalMinutes / 60}ч ${totalMinutes % 60}м) без резерва на непредвиденные дела." else null,
+                missingBreaksWarning = if (hasLongNoBreak) "Нет 15–20 минутных перерывов между длинными рабочими блоками." else null,
+                sleepProtectionWarning = if (hasLateNight) "Нагрузка после ${"%02d:00".format(lateStartHour)} нарушает защиту сна." else null,
+                lowHealthWarning = if (!hasHealth) "В плане отсутствует прогулка или тренировка." else null,
+                distractionRiskWarning = if (distractionRisk) "Высокое отвлекающее экранное время (${recentDistractingMinutes} мин) — риск срыва вечером." else null
+            )
+            AppLanguage.EN -> PlanCritiqueFlags(
+                overbookedWarning = if (overbooked) "Schedule is overbooked (${totalMinutes / 60}h ${totalMinutes % 60}m planned) with zero slip buffer." else null,
+                missingBreaksWarning = if (hasLongNoBreak) "Long back-to-back blocks (>2.5h) lack 15–20m recovery buffers." else null,
+                sleepProtectionWarning = if (hasLateNight) "Tasks past ${"%02d:00".format(lateStartHour)} threaten sleep recovery." else null,
+                lowHealthWarning = if (!hasHealth) "No movement, walk, or workout block is scheduled." else null,
+                distractionRiskWarning = if (distractionRisk) "Recent distracting screen time (${recentDistractingMinutes}m) increases fatigue-scrolling risk." else null
+            )
+        }
+
+        // Build concrete revised plan addressing detected weaknesses
+        val revised = mutableListOf<AiParsedTaskJson>()
+        for (task in origTasks) {
+            val s = ParsedActivityDraft.parseHHmm(task.startTime) ?: LocalTime.of(9, 0)
+            val clampedStart = if (s.hour >= lateStartHour) LocalTime.of((lateStartHour - 2).coerceAtLeast(18), 0) else s
+            val trimmedDur = if (task.durationMinutes >= 150) task.durationMinutes - 15 else task.durationMinutes
+            val rawEnd = clampedStart.plusMinutes(trimmedDur.toLong())
+            val safeEnd = if (rawEnd.hour >= lateStartHour && clampedStart.hour < lateStartHour) {
+                LocalTime.of(lateStartHour, 0).minusMinutes(15)
+            } else rawEnd
+
+            revised += task.copy(
+                startTime = "%02d:%02d".format(clampedStart.hour, clampedStart.minute),
+                endTime = "%02d:%02d".format(safeEnd.hour, safeEnd.minute)
+            ).normalized()
+        }
+
+        if (!hasHealth) {
+            val walkTitle = when (lang) {
+                AppLanguage.UZ -> "Faol yurish / jismoniy mashq (30 daq)"
+                AppLanguage.RU -> "Активная прогулка / разминка (30 мин)"
+                AppLanguage.EN -> "Active Walk & Movement Reset (30m)"
+            }
+            revised += AiParsedTaskJson(
+                title = walkTitle,
+                startTime = "17:30",
+                endTime = "18:00",
+                durationMinutes = 30,
+                priority = PlanPriority.MEDIUM.name,
+                category = ActivityCategories.GYM
+            )
+        }
+
+        val sortedRevised = revised.sortedBy { it.startTime }
+        val realistic = flags.allWarnings().isEmpty()
+
+        val summaryText = when (lang) {
+            AppLanguage.UZ -> if (realistic) {
+                "Rejangiz muvozanatli ko'rinadi (${origTasks.size} ta vazifa). Eslatmalarni yoqish uchun tasdiqlang."
+            } else {
+                "Rejangizda ${flags.allWarnings().size} ta zaif nuqta aniqlandi. Quyidagi taklif etilgan rejada tanaffuslar, uyqu himoyasi va harakat bloki muvozanatlashtirildi (Oflayn/Mahalliy tahlil yoki AI zaxirasi)."
+            }
+            AppLanguage.RU -> if (realistic) {
+                "План сбалансирован (${origTasks.size} задач). Примените его для включения напоминаний."
+            } else {
+                "Обнаружено ${flags.allWarnings().size} рисков в расписании. Предложенный вариант добавляет буферы отдыха, движение и защиту сна."
+            }
+            AppLanguage.EN -> if (realistic) {
+                "Your plan looks balanced (${origTasks.size} tasks). Apply it to schedule timed reminders."
+            } else {
+                "Found ${flags.allWarnings().size} schedule risk(s). The suggested revision adds recovery buffers, protects your sleep cutoff, and includes movement."
+            }
+        }
+
+        return PlanCritiquePayload(
+            targetDate = targetDate.toString(),
+            isPlanRealistic = realistic,
+            critiqueSummary = summaryText,
+            flags = flags,
+            parsedOriginalPlan = origTasks,
+            suggestedRevisedPlan = sortedRevised
+        ).validated()
+    }
+
+    private fun offlineCoachReply(lang: AppLanguage, score: Int, err: String): String {
+        val hint = if (err.contains("not configured", ignoreCase = true)) {
+            when (lang) {
+                AppLanguage.UZ -> "Settings bo'limida Gemini yoki OpenAI API kalitini kiriting."
+                AppLanguage.RU -> "Введите API-ключ Gemini или OpenAI в разделе Settings."
+                AppLanguage.EN -> "Enter your Gemini or OpenAI API key in Settings to enable live cloud AI chat."
+            }
+        } else {
+            when (lang) {
+                AppLanguage.UZ -> "Internet yoki AI ulanish xatosi ($err)."
+                AppLanguage.RU -> "Ошибка сети или ИИ ($err)."
+                AppLanguage.EN -> "Offline / AI connection error ($err)."
+            }
+        }
+        return when (lang) {
+            AppLanguage.UZ -> "$hint Hozirgi mahalliy ballingiz: $score/100. 'Plan Critique' rejimida oflayn tahlildan ham foydalanishingiz mumkin!"
+            AppLanguage.RU -> "$hint Ваш текущий локальный балл: $score/100. Вы также можете строить план в режиме проверки расписания!"
+            AppLanguage.EN -> "$hint Your current deterministic score is $score/100. You can still parse and critique plans locally!"
+        }
+    }
+}
