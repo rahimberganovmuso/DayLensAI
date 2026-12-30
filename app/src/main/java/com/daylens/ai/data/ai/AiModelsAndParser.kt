@@ -116,6 +116,29 @@ data class AiReportNarrativeResponse(
     val nextPeriodActionPlan: List<String> = emptyList()
 )
 
+@Serializable
+data class EveningCheckInResult(
+    val productivityScore: Int = 0,
+    val healthScore: Int = 0,
+    val exerciseMinutes: Int = 0,
+    val productivityFeedback: String = "",
+    val healthFeedback: String = "",
+    val advice: String = "",
+    val usedCloudAi: Boolean = true
+) {
+    fun clamped(): EveningCheckInResult = copy(
+        productivityScore = productivityScore.coerceIn(0, 100),
+        healthScore = healthScore.coerceIn(0, 100),
+        exerciseMinutes = exerciseMinutes.coerceIn(0, 600)
+    )
+
+    fun toChatReply(): String = buildString {
+        appendLine("Productivity: $productivityScore/100 — $productivityFeedback")
+        appendLine("Health: $healthScore/100 — $healthFeedback")
+        if (advice.isNotBlank()) appendLine("Advice: $advice")
+    }.trim()
+}
+
 /**
  * Extracts and validates JSON objects returned by LLMs, handling markdown fences,
  * surrounding prose, trailing commas, and malformed fields safely without crashing.

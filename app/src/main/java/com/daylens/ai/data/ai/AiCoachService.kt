@@ -380,6 +380,110 @@ class AiCoachService(
             }
     }
 
+    /**
+     * Evening AI check-in: the user texts how they spent the day and how they exercised.
+     * AI returns 0..100 Productivity and Health judgments (Health covers walking, exercise,
+     * sleep, and screen time; Productivity covers how the day was spent).
+     */
+    suspend fun evaluateEveningCheckIn(
+        userText: String,
+        date: LocalDate = LocalDate.now()
+    ): EveningCheckInResult {
+        val settings = settingsRepository.current()
+        val lang = settings.language
+        val summary = db.dailySummaryDao().getByDate(date.toString())
+
+        val offlineFallback = {
+            val prod: Int = if (summary != null) {
+                val planRatio = if (summary.totalPlanCount > 0) {
+                    summary.completedPlanCount.toFloat() / summary.totalPlanCount
+                } else 0.35f
+                val productiveRatio = (maxOf(summary.productiveLogMinutes, (summary.productiveScreenMs / 60_000L).toInt())
+                    .toFloat() / settings.dailyDeepWorkGoalMinutes.coerceAtLeast(30)).coerceIn(0f, 1f)
+                ((planRatio * 0.4f + productiveRatio * 0.6f) * 100f).toInt()
+            } else 0
+            val steps = summary?.steps ?: 0
+            val sleep = summary?.sleepMinutes ?: 0
+            val screenMin = ((summary?.totalScreenTimeMs ?: 0L) / 60_000L).toInt()
+            val health = if (summary != null) {
+                val stepsR = (steps.toFloat() / settings.dailyStepGoal.coerceAtLeast(1000)).coerceIn(0f, 1f)
+                val sleepR = (sleep.toFloat() / settings.dailySleepGoalMinutes.coerceAtLeast(240)).coerceIn(0f, 1f)
+                val screenR = if (screenMin <= settings.totalScreenLimitMinutes) 1f else 0.5f
+                ((stepsR * 0.4f + sleepR * 0.3f + screenR * 0.3f) * 100f).toInt()
+            } else 0
+            val exerciseMin = extractExerciseMinutes(userText)
+            val reply = when (lang) {
+                AppLanguage.UZ -> EveningCheckInResult(
+                    productivityScore = prod,
+                    healthScore = health,
+                    exerciseMinutes = exerciseMin,
+                    productivityFeedback = "AI oflayn rejimda: kun reja va faol daqiqalar asosida baholandi.",
+                    healthFeedback = "Qadamlar ($steps), uyqu (${sleep}m) va ekran vaqti (${screenMin}m) asosida baholandi.",
+                    advice = "Ertaga harakat va fokus bloklarini rejalashtiring.",
+                    usedCloudAi = false
+                )
+                AppLanguage.RU -> EveningCheckInResult(
+                    productivityScore = prod,
+                    healthScore = health,
+                    exerciseMinutes = exerciseMin,
+                    productivityFeedback = "Офлайн-оценка по выполнению плана и продуктивным минутам.",
+                    healthFeedback = "Оценка по шагам ($steps), сну (${sleep}м) и экранному времени (${screenMin}м).",
+                    advice = "Запланируйте движение и блоки фокуса на завтра.",
+                    usedCloudAi = false
+                )
+                AppLanguage.EN -> EveningCheckInResult(
+                    productivityScore = prod,
+                    healthScore = health,
+                    exerciseMinutes = exerciseMin,
+                    productivityFeedback = "Offline estimate based on plan completion and productive minutes.",
+                    healthFeedback = "Estimated from steps ($steps), sleep (${sleep}m), and screen time (${screenMin}m).",
+                    advice = "Plan movement and focus blocks for tomorrow.",
+                    usedCloudAi = false
+                )
+            }
+            reply
+        }
+
+        if (summary?.isPrivateDay == true) return offlineFallback()
+
+        val statsBlock = buildString {
+            appendLine("Date: $date")
+            appendLine("Tracked data: steps=${summary?.steps ?: 0}/${settings.dailyStepGoal}, sleep=${summary?.sleepMinutes ?: 0}m/${settings.dailySleepGoalMinutes}m, workout=${summary?.workoutMinutes ?: 0}m, total screen=${(summary?.totalScreenTimeMs ?: 0L) / 60_000L}m (limit ${settings.totalScreenLimitMinutes}m), distracting screen=${(summary?.distractingScreenMs ?: 0L) / 60_000L}m (limit ${settings.distractingLimitMinutes}m), late-night screen=${(summary?.lateNightScreenMs ?: 0L) / 60_000L}m, plan completed=${summary?.completedPlanCount ?: 0}/${summary?.totalPlanCount ?: 0}, productive minutes=${maxOf(summary?.productiveLogMinutes ?: 0, ((summary?.productiveScreenMs ?: 0L) / 60_000L).toInt())}.")
+        }
+
+        val systemPrompt = """
+            You are DayLens AI's evening judge. The user is texting at the end of the day describing how they spent the day and how they exercised.
+            ${languageInstruction(lang)}
+            Judge TWO pillars, each 0-100 (be honest, specific, and fair; use both the user's text and the tracked data):
+            1. productivityScore — how well the day was spent (focus, tasks done, time management, distractions).
+            2. healthScore — covering walking, exercise/workout, sleep, and screen time.
+            Also extract exerciseMinutes (total minutes of walking/exercise/workout mentioned by the user; 0 if none).
+            Write productivityFeedback, healthFeedback and advice in the requested language, concise (1-2 sentences each).
+            Return ONLY valid JSON:
+            {"productivityScore": 0, "healthScore": 0, "exerciseMinutes": 0, "productivityFeedback": "...", "healthFeedback": "...", "advice": "..."}
+        """.trimIndent()
+
+        val userPrompt = "$statsBlock\nUser's evening check-in:\n$userText"
+
+        return router.completeValidatedJson(
+            systemPrompt = systemPrompt,
+            userPrompt = userPrompt,
+            serializer = EveningCheckInResult.serializer(),
+            validator = { payload ->
+                require(payload.productivityScore in 0..100 && payload.healthScore in 0..100) {
+                    "Scores must be between 0 and 100"
+                }
+            }
+        ).map { it.copy(usedCloudAi = true).clamped() }
+            .getOrElse { offlineFallback() }
+    }
+
+    private fun extractExerciseMinutes(text: String): Int {
+        val regex = Regex("""(\d{1,3})\s*(min|minute|minutes|m\b|daqiqa|daq|мин)""", RegexOption.IGNORE_CASE)
+        val matches = regex.findAll(text).mapNotNull { it.groupValues[1].toIntOrNull() }.toList()
+        return matches.maxOrNull()?.coerceIn(0, 600) ?: 0
+    }
+
     suspend fun evaluateSundayReflection(
         biggestWin: String,
         biggestTimeLeak: String,

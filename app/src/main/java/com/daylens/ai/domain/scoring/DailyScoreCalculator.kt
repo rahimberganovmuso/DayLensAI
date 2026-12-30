@@ -17,17 +17,20 @@ import kotlin.math.roundToInt
 @Serializable
 data class ScoreBreakdown(
     val totalScore: Int,
+    // Legacy field names kept for DB/report compatibility:
+    // planScore = Productivity pillar points, healthScore = Health pillar points.
     val planScore: Float,
-    val deepWorkScore: Float,
-    val digitalDisciplineScore: Float,
+    val deepWorkScore: Float = 0f,
+    val digitalDisciplineScore: Float = 0f,
     val healthScore: Float,
-    val consistencyScore: Float,
+    val consistencyScore: Float = 0f,
     val weights: RubricWeights,
     val effectiveProductiveMinutes: Int,
     val effectiveDistractingMinutes: Int,
     val lateNightMinutes: Int,
     val effectiveWorkoutMinutes: Int,
-    val planCompletionRate: Float
+    val planCompletionRate: Float,
+    val usedAiEveningJudgment: Boolean = false
 )
 
 data class DailyScoreInput(
@@ -40,18 +43,25 @@ data class DailyScoreInput(
     val deepWorkGoalMinutes: Int = 240,
     val sleepGoalMinutes: Int = 450,
     val distractingLimitMinutes: Int = 90,
-    val totalScreenLimitMinutes: Int = 300
+    val totalScreenLimitMinutes: Int = 300,
+    // AI evening check-in judgment (0..100). -1 / null means not judged yet.
+    val aiProductivityScore: Float? = null,
+    val aiHealthScore: Float? = null,
+    val aiExerciseMinutes: Int = 0
 )
 
 /**
- * Deterministic 100-point rubric computed strictly in Kotlin (never hallucinated by an LLM).
+ * Two-pillar 100-point rubric:
+ *  1) HEALTH       — steps/walking, exercise/workout, sleep, screen-time discipline
+ *                    (AI-judged from the user's evening check-in, deterministic fallback otherwise)
+ *  2) PRODUCTIVITY — how the day was spent, judged by AI from the evening check-in text
+ *                    (plan completion + productive minutes fallback before check-in)
  */
 object DailyScoreCalculator {
 
     fun calculate(input: DailyScoreInput): ScoreBreakdown {
         val w = input.weights.normalized()
 
-        // 1. Productive & Wasted minutes from manual/voice logs + UsageStats
         val productiveLogMin = input.activityLogs
             .filter { ActivityCategories.isProductiveDeepWork(it.category) }
             .sumOf { it.durationMinutes.coerceAtLeast(0) }
@@ -63,8 +73,6 @@ object DailyScoreCalculator {
         val wastedLogMin = input.activityLogs
             .filter { ActivityCategories.isWastedOrDistracting(it.category) }
             .sumOf { it.durationMinutes.coerceAtLeast(0) }
-
-        val totalLoggedMin = input.activityLogs.sumOf { it.durationMinutes.coerceAtLeast(0) }
 
         val productiveScreenMin = (input.appUsage
             .filter { AppCategory.fromString(it.category) == AppCategory.PRODUCTIVE }
@@ -80,66 +88,61 @@ object DailyScoreCalculator {
         val effectiveProductiveMin = max(productiveLogMin, productiveScreenMin)
         val effectiveDistractingMin = max(distractingScreenMin, wastedLogMin)
 
-        // 1) Plan Completion (default 30 pts)
-        val (planRatio, planScore) = computePlanScore(
+        val hcWorkoutMin = input.health?.workoutMinutes ?: 0
+        val effectiveWorkoutMin = max(hcWorkoutMin, gymLogMin) + input.aiExerciseMinutes.coerceAtLeast(0)
+
+        // 1) PRODUCTIVITY pillar (AI-judged from evening text, fallback = plan + productive time)
+        val (planRatio, _) = computePlanScore(
             planItems = input.planItems,
             activityLogs = input.activityLogs,
             effectiveProductiveMin = effectiveProductiveMin,
             deepWorkGoalMinutes = input.deepWorkGoalMinutes,
-            maxPts = w.planCompletionPts
+            maxPts = 100
         )
+        val deepRatio = (effectiveProductiveMin.toDouble() / input.deepWorkGoalMinutes.coerceAtLeast(30))
+            .coerceIn(0.0, 1.0)
+        val productivityRatio = input.aiProductivityScore
+            ?.takeIf { it >= 0f }
+            ?.let { (it / 100f).coerceIn(0f, 1f) }
+            ?: ((planRatio * 0.4) + (deepRatio * 0.6)).toFloat().coerceIn(0f, 1f)
+        val productivityScore = productivityRatio * w.productivityPts
 
-        // 2) Productive / Deep Work Hours (default 25 pts)
-        val deepGoal = input.deepWorkGoalMinutes.coerceAtLeast(30)
-        val deepRatio = (effectiveProductiveMin.toDouble() / deepGoal).coerceIn(0.0, 1.0)
-        val deepWorkScore = (deepRatio * w.deepWorkPts).toFloat()
-
-        // 3) Digital Discipline (default 15 pts)
-        val digitalDisciplineScore = computeDigitalDisciplineScore(
-            distractingMin = effectiveDistractingMin,
-            distractingLimitMin = input.distractingLimitMinutes.coerceAtLeast(15),
-            totalScreenMin = totalScreenMin,
-            totalScreenLimitMin = input.totalScreenLimitMinutes.coerceAtLeast(30),
-            lateNightMin = lateNightMin,
-            maxPts = w.digitalDisciplinePts
-        )
-
-        // 4) Health (default 15 pts)
-        val hcWorkoutMin = input.health?.workoutMinutes ?: 0
-        val effectiveWorkoutMin = max(hcWorkoutMin, gymLogMin)
-        val healthScore = computeHealthScore(
+        // 2) HEALTH pillar (walking/steps, exercise, sleep, screen time)
+        val trackedHealthRatio = computeTrackedHealthRatio(
             steps = input.health?.steps ?: 0,
             stepGoal = input.stepGoal.coerceAtLeast(1000),
             sleepMinutes = input.health?.sleepMinutes ?: 0,
             sleepGoalMinutes = input.sleepGoalMinutes.coerceAtLeast(240),
             workoutMinutes = effectiveWorkoutMin,
-            maxPts = w.healthPts
+            distractingMin = effectiveDistractingMin,
+            distractingLimitMin = input.distractingLimitMinutes.coerceAtLeast(15),
+            totalScreenMin = totalScreenMin,
+            totalScreenLimitMin = input.totalScreenLimitMinutes.coerceAtLeast(30),
+            lateNightMin = lateNightMin
         )
+        val healthRatio = input.aiHealthScore
+            ?.takeIf { it >= 0f }
+            ?.let { (it / 100f).coerceIn(0f, 1f) }
+            ?: trackedHealthRatio
+        val healthScore = healthRatio * w.healthPts
 
-        // 5) Consistency & Check-in Logging (default 15 pts)
-        val consistencyScore = computeConsistencyScore(
-            checkInCount = input.activityLogs.size,
-            totalLoggedMinutes = totalLoggedMin,
-            hasPlan = input.planItems.isNotEmpty(),
-            maxPts = w.consistencyPts
-        )
-
-        val rawSum = planScore + deepWorkScore + digitalDisciplineScore + healthScore + consistencyScore
-        val total = rawSum.roundToInt().coerceIn(0, 100)
+        val total = (productivityScore + healthScore).roundToInt().coerceIn(0, 100)
+        val usedAi = (input.aiProductivityScore ?: -1f) >= 0f || (input.aiHealthScore ?: -1f) >= 0f
 
         return ScoreBreakdown(
             totalScore = total,
-            planScore = round1(planScore),
-            deepWorkScore = round1(deepWorkScore),
-            digitalDisciplineScore = round1(digitalDisciplineScore),
+            planScore = round1(productivityScore),
+            deepWorkScore = 0f,
+            digitalDisciplineScore = 0f,
             healthScore = round1(healthScore),
-            consistencyScore = round1(consistencyScore),
+            consistencyScore = 0f,
             weights = w,
             effectiveProductiveMinutes = effectiveProductiveMin,
             effectiveDistractingMinutes = effectiveDistractingMin,
             lateNightMinutes = lateNightMin,
             effectiveWorkoutMinutes = effectiveWorkoutMin,
-            planCompletionRate = round2(planRatio)
+            planCompletionRate = round2(planRatio),
+            usedAiEveningJudgment = usedAi
         )
     }
 
@@ -152,7 +155,6 @@ object DailyScoreCalculator {
     ): Pair<Float, Float> {
         if (maxPts <= 0) return 0f to 0f
         if (planItems.isEmpty()) {
-            // Partial credit (up to 35% of plan rubric) if user worked productively without setting a plan
             val fallbackRatio = (effectiveProductiveMin.toDouble() / deepWorkGoalMinutes.coerceAtLeast(30))
                 .coerceIn(0.0, 1.0) * 0.35
             return 0f to (fallbackRatio * maxPts).toFloat()
@@ -190,83 +192,49 @@ object DailyScoreCalculator {
         return ratio.toFloat() to (ratio * maxPts).toFloat()
     }
 
-    private fun computeDigitalDisciplineScore(
+    private fun computeTrackedHealthRatio(
+        steps: Int,
+        stepGoal: Int,
+        sleepMinutes: Int,
+        sleepGoalMinutes: Int,
+        workoutMinutes: Int,
         distractingMin: Int,
         distractingLimitMin: Int,
         totalScreenMin: Int,
         totalScreenLimitMin: Int,
-        lateNightMin: Int,
-        maxPts: Int
+        lateNightMin: Int
     ): Float {
-        if (maxPts <= 0) return 0f
+        val stepsRatio = (steps.toDouble() / stepGoal).coerceIn(0.0, 1.0)
+        val sleepRatio = when {
+            sleepMinutes <= 0 -> 0.0
+            sleepMinutes > 660 -> 0.85
+            else -> (sleepMinutes.toDouble() / sleepGoalMinutes).coerceIn(0.0, 1.0)
+        }
+        val workoutRatio = (workoutMinutes.toDouble() / 30.0).coerceIn(0.0, 1.0)
 
-        // 65% Distracting & total screen budget
+        // Screen time discipline: distracting limit (45%), total screen limit (35%), late-night (20%)
         val distractingFactor = if (distractingMin <= distractingLimitMin) {
             1.0
         } else {
             val overRatio = (distractingMin - distractingLimitMin).toDouble() / (distractingLimitMin * 1.5)
             (1.0 - overRatio).coerceIn(0.0, 1.0)
         }
-
         val totalScreenPenalty = if (totalScreenMin <= totalScreenLimitMin) {
             0.0
         } else {
             val excessRatio = (totalScreenMin - totalScreenLimitMin).toDouble() / (totalScreenLimitMin * 2.0)
             (excessRatio * 0.35).coerceIn(0.0, 0.35)
         }
-
-        val budgetComponent = (distractingFactor - totalScreenPenalty).coerceIn(0.0, 1.0) * 0.65
-
-        // 35% Late-night sleep window discipline (10m grace, 0 pts at 75m+)
+        val budgetComponent = (distractingFactor - totalScreenPenalty).coerceIn(0.0, 1.0)
         val lateNightFactor = when {
             lateNightMin <= 10 -> 1.0
             lateNightMin >= 75 -> 0.0
             else -> 1.0 - ((lateNightMin - 10).toDouble() / 65.0)
         }
-        val lateComponent = lateNightFactor * 0.35
+        val screenRatio = (budgetComponent * 0.8 + lateNightFactor * 0.2).coerceIn(0.0, 1.0)
 
-        return ((budgetComponent + lateComponent).coerceIn(0.0, 1.0) * maxPts).toFloat()
-    }
-
-    private fun computeHealthScore(
-        steps: Int,
-        stepGoal: Int,
-        sleepMinutes: Int,
-        sleepGoalMinutes: Int,
-        workoutMinutes: Int,
-        maxPts: Int
-    ): Float {
-        if (maxPts <= 0) return 0f
-        val stepsRatio = (steps.toDouble() / stepGoal).coerceIn(0.0, 1.0)
-        val sleepRatio = when {
-            sleepMinutes <= 0 -> 0.0
-            sleepMinutes > 660 -> 0.85 // >11h oversleep mild cap
-            else -> (sleepMinutes.toDouble() / sleepGoalMinutes).coerceIn(0.0, 1.0)
-        }
-        val workoutRatio = (workoutMinutes.toDouble() / 30.0).coerceIn(0.0, 1.0)
-
-        val combined = (stepsRatio * 0.45) + (sleepRatio * 0.35) + (workoutRatio * 0.20)
-        return (combined.coerceIn(0.0, 1.0) * maxPts).toFloat()
-    }
-
-    private fun computeConsistencyScore(
-        checkInCount: Int,
-        totalLoggedMinutes: Int,
-        hasPlan: Boolean,
-        maxPts: Int
-    ): Float {
-        if (maxPts <= 0) return 0f
-        val checkInRatio = when {
-            checkInCount >= 3 -> 1.0
-            checkInCount == 2 -> 0.75
-            checkInCount == 1 -> 0.45
-            else -> 0.0
-        }
-        val durationCoverage = (totalLoggedMinutes.toDouble() / 180.0).coerceIn(0.0, 1.0)
-        val planPresence = if (hasPlan) 1.0 else 0.0
-
-        val combined = (checkInRatio * 0.45) + (durationCoverage * 0.30) + (planPresence * 0.25)
-        return (combined.coerceIn(0.0, 1.0) * maxPts).toFloat()
+        val combined = (stepsRatio * 0.30) + (sleepRatio * 0.25) + (workoutRatio * 0.20) + (screenRatio * 0.25)
+        return combined.coerceIn(0.0, 1.0).toFloat()
     }
 
     private fun overlapsMinutes(s1: Long, e1: Long, s2: Long, e2: Long): Int {

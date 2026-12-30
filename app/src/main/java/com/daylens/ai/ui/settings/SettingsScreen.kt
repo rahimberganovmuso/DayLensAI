@@ -590,88 +590,90 @@ private fun RubricAndGoalsSection(
     onSaveGoals: (Int, Int, Int, Int, Int, Int, Int, Int, Int) -> Unit
 ) {
     val s = state.settings
-    var wPlan by remember(s.rubricWeights) { mutableStateOf(s.rubricWeights.planCompletionPts.toString()) }
-    var wDeep by remember(s.rubricWeights) { mutableStateOf(s.rubricWeights.deepWorkPts.toString()) }
-    var wDig by remember(s.rubricWeights) { mutableStateOf(s.rubricWeights.digitalDisciplinePts.toString()) }
     var wHealth by remember(s.rubricWeights) { mutableStateOf(s.rubricWeights.healthPts.toString()) }
-    var wCons by remember(s.rubricWeights) { mutableStateOf(s.rubricWeights.consistencyPts.toString()) }
+    var wProd by remember(s.rubricWeights) { mutableStateOf(s.rubricWeights.productivityPts.toString()) }
 
     var steps by remember(s.dailyStepGoal) { mutableStateOf(s.dailyStepGoal.toString()) }
-    var deepMin by remember(s.dailyDeepWorkGoalMinutes) { mutableStateOf(s.dailyDeepWorkGoalMinutes.toString()) }
     var sleepMin by remember(s.dailySleepGoalMinutes) { mutableStateOf(s.dailySleepGoalMinutes.toString()) }
     var distLim by remember(s.distractingLimitMinutes) { mutableStateOf(s.distractingLimitMinutes.toString()) }
     var totLim by remember(s.totalScreenLimitMinutes) { mutableStateOf(s.totalScreenLimitMinutes.toString()) }
-    var lateStart by remember(s.lateNightStartHour) { mutableStateOf(s.lateNightStartHour.toString()) }
-    var lateEnd by remember(s.lateNightEndHour) { mutableStateOf(s.lateNightEndHour.toString()) }
     var repHour by remember(s.dailyReportHour) { mutableStateOf(s.dailyReportHour.toString()) }
     var repMin by remember(s.dailyReportMinute) { mutableStateOf(s.dailyReportMinute.toString()) }
 
     Card(modifier = Modifier.fillMaxWidth()) {
         Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
             Text(
-                text = "3. 100-Pt Rubric Weights & Daily Targets",
+                text = "3. Health & Productivity Rubric (100 pts)",
                 style = MaterialTheme.typography.titleMedium,
                 fontWeight = FontWeight.Bold
             )
+            Text(
+                text = "Two pillars only: Health covers walking, exercise, sleep & screen time. Productivity is judged by AI from your evening check-in text.",
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
 
-            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                NumField("Plan", wPlan, { wPlan = it }, Modifier.weight(1f))
-                NumField("Deep", wDeep, { wDeep = it }, Modifier.weight(1f))
-                NumField("Digital", wDig, { wDig = it }, Modifier.weight(1f))
-                NumField("Health", wHealth, { wHealth = it }, Modifier.weight(1f))
-                NumField("Log", wCons, { wCons = it }, Modifier.weight(1f))
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                NumField("Health Pts", wHealth, { wHealth = it }, Modifier.weight(1f))
+                NumField("Productivity Pts", wProd, { wProd = it }, Modifier.weight(1f))
             }
 
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 Button(onClick = {
                     onSaveWeights(
                         RubricWeights(
-                            planCompletionPts = wPlan.toIntOrNull() ?: 30,
-                            deepWorkPts = wDeep.toIntOrNull() ?: 25,
-                            digitalDisciplinePts = wDig.toIntOrNull() ?: 15,
-                            healthPts = wHealth.toIntOrNull() ?: 15,
-                            consistencyPts = wCons.toIntOrNull() ?: 15
+                            healthPts = wHealth.toIntOrNull() ?: 50,
+                            productivityPts = wProd.toIntOrNull() ?: 50
                         )
                     )
-                }) { Text("Save Weights (Normalized to 100)") }
+                }) { Text("Save Weights") }
 
                 TextButton(onClick = { onSaveWeights(RubricWeights()) }) {
-                    Text("Reset 30/25/15/15/15")
+                    Text("Reset 50/50")
                 }
             }
 
             HorizontalDivider()
+            Text(
+                text = "Health targets (steps, sleep, screen time)",
+                style = MaterialTheme.typography.labelMedium,
+                fontWeight = FontWeight.SemiBold
+            )
 
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 NumField("Step Goal", steps, { steps = it }, Modifier.weight(1f))
-                NumField("Deep Work (m)", deepMin, { deepMin = it }, Modifier.weight(1f))
                 NumField("Sleep (m)", sleepMin, { sleepMin = it }, Modifier.weight(1f))
             }
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 NumField("Distract Lim (m)", distLim, { distLim = it }, Modifier.weight(1f))
                 NumField("Screen Lim (m)", totLim, { totLim = it }, Modifier.weight(1f))
             }
+
+            HorizontalDivider()
+            Text(
+                text = "Evening AI check-in time (text how your day went & how you exercised)",
+                style = MaterialTheme.typography.labelMedium,
+                fontWeight = FontWeight.SemiBold
+            )
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                NumField("Late Start Hr", lateStart, { lateStart = it }, Modifier.weight(1f))
-                NumField("Late End Hr", lateEnd, { lateEnd = it }, Modifier.weight(1f))
-                NumField("Report Hr", repHour, { repHour = it }, Modifier.weight(1f))
-                NumField("Report Min", repMin, { repMin = it }, Modifier.weight(1f))
+                NumField("Check-in Hr (0-23)", repHour, { repHour = it }, Modifier.weight(1f))
+                NumField("Check-in Min (0-59)", repMin, { repMin = it }, Modifier.weight(1f))
             }
 
             Button(onClick = {
                 onSaveGoals(
                     steps.toIntOrNull() ?: 8000,
-                    deepMin.toIntOrNull() ?: 240,
+                    240,
                     sleepMin.toIntOrNull() ?: 450,
                     distLim.toIntOrNull() ?: 90,
                     totLim.toIntOrNull() ?: 300,
-                    lateStart.toIntOrNull() ?: 23,
-                    lateEnd.toIntOrNull() ?: 6,
-                    repHour.toIntOrNull() ?: 22,
-                    repMin.toIntOrNull() ?: 30
+                    23,
+                    6,
+                    (repHour.toIntOrNull() ?: 21).coerceIn(0, 23),
+                    (repMin.toIntOrNull() ?: 0).coerceIn(0, 59)
                 )
             }) {
-                Text("Save Targets & Report Schedule")
+                Text("Save Health Targets & Check-in Time")
             }
         }
     }

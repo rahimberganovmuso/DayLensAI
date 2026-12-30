@@ -20,7 +20,7 @@ import androidx.sqlite.db.SupportSQLiteDatabase
         SyncQueueItemEntity::class,
         DriveFolderCacheEntity::class
     ],
-    version = 2,
+    version = 3,
     exportSchema = true
 )
 abstract class DayLensDatabase : RoomDatabase() {
@@ -59,6 +59,15 @@ abstract class DayLensDatabase : RoomDatabase() {
             }
         }
 
+        private val MIGRATION_2_3 = object : Migration(2, 3) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE daily_summaries ADD COLUMN aiProductivityScore REAL NOT NULL DEFAULT -1.0")
+                db.execSQL("ALTER TABLE daily_summaries ADD COLUMN aiHealthScore REAL NOT NULL DEFAULT -1.0")
+                db.execSQL("ALTER TABLE daily_summaries ADD COLUMN aiExerciseMinutes INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("ALTER TABLE daily_summaries ADD COLUMN eveningCheckInDone INTEGER NOT NULL DEFAULT 0")
+            }
+        }
+
         fun getInstance(context: Context): DayLensDatabase {
             return INSTANCE ?: synchronized(this) {
                 INSTANCE ?: Room.databaseBuilder(
@@ -66,7 +75,7 @@ abstract class DayLensDatabase : RoomDatabase() {
                     DayLensDatabase::class.java,
                     "daylens_ai.db"
                 )
-                    .addMigrations(MIGRATION_1_2)
+                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3)
                     .fallbackToDestructiveMigration(dropAllTables = true)
                     .build()
                     .also { INSTANCE = it }

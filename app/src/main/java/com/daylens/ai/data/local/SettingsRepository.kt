@@ -33,11 +33,8 @@ class SettingsRepository(private val context: Context) {
             openAiBaseUrl = prefs[KEY_OPENAI_BASE_URL] ?: "https://api.openai.com/v1",
             openAiModel = prefs[KEY_OPENAI_MODEL] ?: "gpt-4o-mini",
             rubricWeights = RubricWeights(
-                planCompletionPts = prefs[KEY_W_PLAN] ?: 30,
-                deepWorkPts = prefs[KEY_W_DEEP] ?: 25,
-                digitalDisciplinePts = prefs[KEY_W_DIGITAL] ?: 15,
-                healthPts = prefs[KEY_W_HEALTH] ?: 15,
-                consistencyPts = prefs[KEY_W_CONSISTENCY] ?: 15
+                healthPts = prefs[KEY_W_HEALTH] ?: 50,
+                productivityPts = prefs[KEY_W_PRODUCTIVITY] ?: 50
             ),
             dailyStepGoal = prefs[KEY_STEP_GOAL] ?: 8000,
             dailyDeepWorkGoalMinutes = prefs[KEY_DEEP_WORK_GOAL] ?: 240,
@@ -46,8 +43,8 @@ class SettingsRepository(private val context: Context) {
             totalScreenLimitMinutes = prefs[KEY_TOTAL_SCREEN_LIMIT] ?: 300,
             lateNightStartHour = prefs[KEY_LATE_START] ?: 23,
             lateNightEndHour = prefs[KEY_LATE_END] ?: 6,
-            dailyReportHour = prefs[KEY_REPORT_HOUR] ?: 22,
-            dailyReportMinute = prefs[KEY_REPORT_MINUTE] ?: 30,
+            dailyReportHour = prefs[KEY_REPORT_HOUR] ?: 21,
+            dailyReportMinute = prefs[KEY_REPORT_MINUTE] ?: 0,
             customCategories = categories,
             driveConnectedEmail = prefs[KEY_DRIVE_EMAIL] ?: "",
             driveAutoSyncEnabled = prefs[KEY_DRIVE_AUTOSYNC] ?: true,
@@ -80,11 +77,8 @@ class SettingsRepository(private val context: Context) {
     suspend fun updateRubricWeights(weights: RubricWeights) {
         val norm = weights.normalized()
         context.dataStore.edit {
-            it[KEY_W_PLAN] = norm.planCompletionPts
-            it[KEY_W_DEEP] = norm.deepWorkPts
-            it[KEY_W_DIGITAL] = norm.digitalDisciplinePts
             it[KEY_W_HEALTH] = norm.healthPts
-            it[KEY_W_CONSISTENCY] = norm.consistencyPts
+            it[KEY_W_PRODUCTIVITY] = norm.productivityPts
         }
     }
 
@@ -147,11 +141,8 @@ class SettingsRepository(private val context: Context) {
             it[KEY_GEMINI_MODEL] = settings.geminiModel
             it[KEY_OPENAI_BASE_URL] = settings.openAiBaseUrl
             it[KEY_OPENAI_MODEL] = settings.openAiModel
-            it[KEY_W_PLAN] = settings.rubricWeights.planCompletionPts
-            it[KEY_W_DEEP] = settings.rubricWeights.deepWorkPts
-            it[KEY_W_DIGITAL] = settings.rubricWeights.digitalDisciplinePts
             it[KEY_W_HEALTH] = settings.rubricWeights.healthPts
-            it[KEY_W_CONSISTENCY] = settings.rubricWeights.consistencyPts
+            it[KEY_W_PRODUCTIVITY] = settings.rubricWeights.productivityPts
             it[KEY_STEP_GOAL] = settings.dailyStepGoal
             it[KEY_DEEP_WORK_GOAL] = settings.dailyDeepWorkGoalMinutes
             it[KEY_SLEEP_GOAL] = settings.dailySleepGoalMinutes
@@ -172,11 +163,8 @@ class SettingsRepository(private val context: Context) {
         private val KEY_OPENAI_BASE_URL = stringPreferencesKey("openai_base_url")
         private val KEY_OPENAI_MODEL = stringPreferencesKey("openai_model")
 
-        private val KEY_W_PLAN = intPreferencesKey("weight_plan")
-        private val KEY_W_DEEP = intPreferencesKey("weight_deep_work")
-        private val KEY_W_DIGITAL = intPreferencesKey("weight_digital")
-        private val KEY_W_HEALTH = intPreferencesKey("weight_health")
-        private val KEY_W_CONSISTENCY = intPreferencesKey("weight_consistency")
+        private val KEY_W_HEALTH = intPreferencesKey("weight_health_v2")
+        private val KEY_W_PRODUCTIVITY = intPreferencesKey("weight_productivity_v2")
 
         private val KEY_STEP_GOAL = intPreferencesKey("daily_step_goal")
         private val KEY_DEEP_WORK_GOAL = intPreferencesKey("daily_deep_work_goal_min")

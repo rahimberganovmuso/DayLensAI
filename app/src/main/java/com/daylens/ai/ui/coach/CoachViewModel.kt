@@ -23,6 +23,7 @@ import java.time.LocalDate
 enum class CoachChannel(val id: String, val tabLabel: String) {
     PLAN_TOMORROW("PLAN_TOMORROW", "Plan Tomorrow"),
     PLAN_TODAY("PLAN_TODAY", "Plan Today"),
+    EVENING_CHECKIN("EVENING_CHECKIN", "Evening Check-in"),
     FREE_CHAT("FREE_CHAT", "Free Coach Chat"),
     REPLAN_TODAY("REPLAN_TODAY", "Re-plan Rest of Day"),
     SUNDAY_REFLECTION("SUNDAY_REFLECTION", "Sunday 5-Q Reflection")
@@ -93,7 +94,7 @@ class CoachViewModel(
         val today = LocalDate.now()
         val targetDate = when (channel) {
             CoachChannel.PLAN_TOMORROW -> today.plusDays(1)
-            CoachChannel.PLAN_TODAY, CoachChannel.REPLAN_TODAY -> today
+            CoachChannel.PLAN_TODAY, CoachChannel.REPLAN_TODAY, CoachChannel.EVENING_CHECKIN -> today
             CoachChannel.FREE_CHAT, CoachChannel.SUNDAY_REFLECTION -> null
         }
 
@@ -146,6 +147,33 @@ class CoachViewModel(
                             planApplied = false
                         )
                     )
+                }
+                CoachChannel.EVENING_CHECKIN -> {
+                    val result = container.aiCoachService.evaluateEveningCheckIn(
+                        userText = text,
+                        date = today
+                    )
+                    // Save AI judgment into today's summary & recompute Health/Productivity score
+                    runCatching {
+                        container.dayTrackingRepository.saveAiEveningJudgment(
+                            date = today,
+                            productivityScore = result.productivityScore.toFloat(),
+                            healthScore = result.healthScore.toFloat(),
+                            exerciseMinutes = result.exerciseMinutes
+                        )
+                    }
+                    container.database.chatMessageDao().insert(
+                        ChatMessageEntity(
+                            date = today.toString(),
+                            channel = channel.id,
+                            targetPlanDate = today.toString(),
+                            role = "ASSISTANT",
+                            content = result.toChatReply()
+                        )
+                    )
+                    // Refresh today's report so the AI judgment is reflected immediately
+                    runCatching { container.reportEngine.generateDailyReport(today) }
+                    statusNoteFlow.value = "Evening check-in saved: Productivity ${result.productivityScore}/100 · Health ${result.healthScore}/100"
                 }
                 CoachChannel.FREE_CHAT, CoachChannel.SUNDAY_REFLECTION -> {
                     val reply = container.aiCoachService.chatWithCoach(

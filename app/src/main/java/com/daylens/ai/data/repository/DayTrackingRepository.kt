@@ -41,7 +41,10 @@ data class CondensedDailyRollupJson(
     val workoutMinutes: Int,
     val avgEnergy: Float,
     val avgMood: Float,
-    val isPrivateDay: Boolean
+    val isPrivateDay: Boolean,
+    val aiProductivityScore: Float = -1f,
+    val aiHealthScore: Float = -1f,
+    val eveningCheckInDone: Boolean = false
 )
 
 class DayTrackingRepository(
@@ -79,6 +82,10 @@ class DayTrackingRepository(
         val health = db.healthSnapshotDao().getByDate(isoDate)
         val existingSummary = db.dailySummaryDao().getByDate(isoDate)
         val isPrivate = existingSummary?.isPrivateDay ?: false
+        val aiProdScore = existingSummary?.aiProductivityScore ?: -1f
+        val aiHealthScore = existingSummary?.aiHealthScore ?: -1f
+        val aiExerciseMin = existingSummary?.aiExerciseMinutes ?: 0
+        val eveningDone = existingSummary?.eveningCheckInDone ?: false
 
         val score = DailyScoreCalculator.calculate(
             DailyScoreInput(
@@ -91,7 +98,10 @@ class DayTrackingRepository(
                 deepWorkGoalMinutes = settings.dailyDeepWorkGoalMinutes,
                 sleepGoalMinutes = settings.dailySleepGoalMinutes,
                 distractingLimitMinutes = settings.distractingLimitMinutes,
-                totalScreenLimitMinutes = settings.totalScreenLimitMinutes
+                totalScreenLimitMinutes = settings.totalScreenLimitMinutes,
+                aiProductivityScore = aiProdScore.takeIf { it >= 0f },
+                aiHealthScore = aiHealthScore.takeIf { it >= 0f },
+                aiExerciseMinutes = aiExerciseMin
             )
         )
 
@@ -156,7 +166,10 @@ class DayTrackingRepository(
                 workoutMinutes = score.effectiveWorkoutMinutes,
                 avgEnergy = avgEnergy,
                 avgMood = avgMood,
-                isPrivateDay = isPrivate
+                isPrivateDay = isPrivate,
+                aiProductivityScore = aiProdScore,
+                aiHealthScore = aiHealthScore,
+                eveningCheckInDone = eveningDone
             )
         )
 
@@ -189,11 +202,38 @@ class DayTrackingRepository(
             avgEnergy = avgEnergy,
             avgMood = avgMood,
             isPrivateDay = isPrivate,
+            aiProductivityScore = aiProdScore,
+            aiHealthScore = aiHealthScore,
+            aiExerciseMinutes = aiExerciseMin,
+            eveningCheckInDone = eveningDone,
             summaryJson = rollupJson,
             updatedAtMs = System.currentTimeMillis()
         )
         db.dailySummaryDao().upsert(summary)
         return summary
+    }
+
+    /**
+     * Persists the AI evening check-in judgment (0..100 scores) for the given day and recomputes the score.
+     */
+    suspend fun saveAiEveningJudgment(
+        date: LocalDate,
+        productivityScore: Float,
+        healthScore: Float,
+        exerciseMinutes: Int
+    ): DailySummaryEntity {
+        val iso = date.toString()
+        val current = db.dailySummaryDao().getByDate(iso) ?: DailySummaryEntity(date = iso)
+        db.dailySummaryDao().upsert(
+            current.copy(
+                aiProductivityScore = productivityScore.coerceIn(0f, 100f),
+                aiHealthScore = healthScore.coerceIn(0f, 100f),
+                aiExerciseMinutes = exerciseMinutes.coerceAtLeast(0),
+                eveningCheckInDone = true,
+                updatedAtMs = System.currentTimeMillis()
+            )
+        )
+        return syncAndRecomputeDay(date = date, refreshCollectors = false)
     }
 
     suspend fun togglePrivateDay(date: LocalDate, isPrivate: Boolean) {

@@ -423,6 +423,7 @@ fun CoachScreen(
                                 CoachChannel.PLAN_TOMORROW -> "Speak/type tomorrow's plan (e.g. 09:00-11:30 Study OS...)"
                                 CoachChannel.PLAN_TODAY -> "Speak/type today's plan (e.g. 14:00-16:00 Code, 17:30 Gym...)"
                                 CoachChannel.REPLAN_TODAY -> "Describe remaining tasks or constraints for tonight..."
+                                CoachChannel.EVENING_CHECKIN -> "Tell AI how you spent your day & how you exercised (e.g. walked 40 min, gym 30 min)..."
                                 CoachChannel.FREE_CHAT -> "Ask your AI Coach anything..."
                                 CoachChannel.SUNDAY_REFLECTION -> "Add weekly reflection notes or follow-up questions..."
                             }
@@ -509,6 +510,14 @@ private fun ChannelEmptyPromptCard(channel: CoachChannel, lang: AppLanguage) {
                 "Введите задачи на сегодня, проверьте баланс нагрузки и включите напоминания."
             AppLanguage.EN -> "Today's Plan (Dedicated Thread)" to
                 "Write or speak your schedule for today to critique workload realism and schedule timed notifications."
+        }
+        CoachChannel.EVENING_CHECKIN -> when (lang) {
+            AppLanguage.UZ -> "Kechki AI hisobot (Productivity & Health)" to
+                "Kun qanday o'tganini va qanday mashq qilganingizni yozing (masalan: \"6 soat o'qidim, 40 daqiqa yurdim, kechki 2 soat telefon\"). AI Productivity va Health ballarini 0-100 baholaydi — qadamlar, uyqu va ekran vaqti ham hisobga olinadi."
+            AppLanguage.RU -> "Вечерний ИИ-разбор (Productivity & Health)" to
+                "Опишите, как прошёл день и как вы тренировались (например: «учился 6 часов, гулял 40 минут»). ИИ оценит Productivity и Health от 0 до 100 с учётом шагов, сна и экранного времени."
+            AppLanguage.EN -> "Evening AI Check-in (Productivity & Health)" to
+                "Text how you spent your day and how you exercised (e.g. \"studied 6h, walked 40 min, 2h phone at night\"). AI judges your Productivity and Health scores 0-100, using steps, sleep, and screen time too."
         }
         CoachChannel.FREE_CHAT -> when (lang) {
             AppLanguage.UZ -> "Erkin AI Murabbiy suhbati" to

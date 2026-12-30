@@ -548,11 +548,17 @@ private fun ScoreRingCard(
                 modifier = Modifier.weight(1f),
                 verticalArrangement = Arrangement.spacedBy(6.dp)
             ) {
-                SubScoreBar("Plan Completion", summary?.planScore ?: 0f, weights.planCompletionPts)
-                SubScoreBar("Deep Work", summary?.deepWorkScore ?: 0f, weights.deepWorkPts)
-                SubScoreBar("Digital Discipline", summary?.digitalDisciplineScore ?: 0f, weights.digitalDisciplinePts)
-                SubScoreBar("Health", summary?.healthScore ?: 0f, weights.healthPts)
-                SubScoreBar("Consistency", summary?.consistencyScore ?: 0f, weights.consistencyPts)
+                SubScoreBar("Productivity (AI)", summary?.planScore ?: 0f, weights.productivityPts)
+                SubScoreBar("Health (AI)", summary?.healthScore ?: 0f, weights.healthPts)
+                Text(
+                    text = if (summary?.eveningCheckInDone == true) {
+                        "Evening check-in done · AI judged"
+                    } else {
+                        "No evening check-in yet — text AI in Coach → Evening Check-in"
+                    },
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
             }
         }
     }

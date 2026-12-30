@@ -36,6 +36,11 @@ data class DailySummaryEntity(
     val avgEnergy: Float = 0f,
     val avgMood: Float = 0f,
     val isPrivateDay: Boolean = false,
+    // AI evening check-in judgment (-1f = not judged yet)
+    val aiProductivityScore: Float = -1f,
+    val aiHealthScore: Float = -1f,
+    val aiExerciseMinutes: Int = 0,
+    val eveningCheckInDone: Boolean = false,
     val summaryJson: String = "{}",
     val updatedAtMs: Long = System.currentTimeMillis()
 )

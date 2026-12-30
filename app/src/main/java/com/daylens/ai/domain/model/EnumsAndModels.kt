@@ -127,14 +127,11 @@ enum class AiProviderType(val displayName: String) {
 
 @Serializable
 data class RubricWeights(
-    val planCompletionPts: Int = 30,
-    val deepWorkPts: Int = 25,
-    val digitalDisciplinePts: Int = 15,
-    val healthPts: Int = 15,
-    val consistencyPts: Int = 15
+    val healthPts: Int = 50,
+    val productivityPts: Int = 50
 ) {
     val total: Int
-        get() = planCompletionPts + deepWorkPts + digitalDisciplinePts + healthPts + consistencyPts
+        get() = healthPts + productivityPts
 
     fun normalized(): RubricWeights {
         val sum = total
@@ -142,12 +139,8 @@ data class RubricWeights(
             return if (sum <= 0) RubricWeights() else this
         }
         val scale = 100.0 / sum
-        val p = (planCompletionPts * scale).toInt()
-        val d = (deepWorkPts * scale).toInt()
-        val dig = (digitalDisciplinePts * scale).toInt()
-        val h = (healthPts * scale).toInt()
-        val c = (100 - (p + d + dig + h)).coerceAtLeast(0)
-        return RubricWeights(p, d, dig, h, c)
+        val h = (healthPts * scale).toInt().coerceIn(0, 100)
+        return RubricWeights(h, (100 - h).coerceAtLeast(0))
     }
 }
 
@@ -165,8 +158,8 @@ data class AppSettings(
     val totalScreenLimitMinutes: Int = 300,
     val lateNightStartHour: Int = 23,
     val lateNightEndHour: Int = 6,
-    val dailyReportHour: Int = 22,
-    val dailyReportMinute: Int = 30,
+    val dailyReportHour: Int = 21,
+    val dailyReportMinute: Int = 0,
     val customCategories: List<String> = ActivityCategories.DEFAULTS,
     val driveConnectedEmail: String = "",
     val driveAutoSyncEnabled: Boolean = true,

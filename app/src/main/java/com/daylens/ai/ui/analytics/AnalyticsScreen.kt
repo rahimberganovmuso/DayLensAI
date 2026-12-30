@@ -353,11 +353,8 @@ fun AnalyticsScreen(
                     EmptyChartHint("No rubric data in this range yet.")
                 } else {
                     val pillars = listOf(
-                        Triple("Plan Completion", rangeSummaries.map { it.planScore }.average().toFloat(), weights.planCompletionPts),
-                        Triple("Deep Work / Study", rangeSummaries.map { it.deepWorkScore }.average().toFloat(), weights.deepWorkPts),
-                        Triple("Digital Discipline", rangeSummaries.map { it.digitalDisciplineScore }.average().toFloat(), weights.digitalDisciplinePts),
-                        Triple("Health", rangeSummaries.map { it.healthScore }.average().toFloat(), weights.healthPts),
-                        Triple("Consistency", rangeSummaries.map { it.consistencyScore }.average().toFloat(), weights.consistencyPts)
+                        Triple("Productivity (AI)", rangeSummaries.map { it.planScore }.average().toFloat(), weights.productivityPts),
+                        Triple("Health (AI)", rangeSummaries.map { it.healthScore }.average().toFloat(), weights.healthPts)
                     )
                     val colors = listOf(IndigoAccent, EmeraldPrimary, SkyInfo, AmberWarn, Color(0xFF7C3AED))
                     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {

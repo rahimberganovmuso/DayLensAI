@@ -88,11 +88,8 @@ class HierarchicalReportEngine(
 
             val weights = settings.rubricWeights.normalized()
             val pillars = listOf(
-                PillarScoreRow(strings.pillarPlan, summary.planScore, weights.planCompletionPts),
-                PillarScoreRow(strings.pillarDeepWork, summary.deepWorkScore, weights.deepWorkPts),
-                PillarScoreRow(strings.pillarDigital, summary.digitalDisciplineScore, weights.digitalDisciplinePts),
-                PillarScoreRow(strings.pillarHealth, summary.healthScore, weights.healthPts),
-                PillarScoreRow(strings.pillarConsistency, summary.consistencyScore, weights.consistencyPts)
+                PillarScoreRow(strings.pillarPlan, summary.planScore, weights.productivityPts),
+                PillarScoreRow(strings.pillarHealth, summary.healthScore, weights.healthPts)
             )
 
             val topApps = if (isPrivate) {
@@ -236,11 +233,8 @@ class HierarchicalReportEngine(
 
             val weights = settings.rubricWeights.normalized()
             val pillars = listOf(
-                PillarScoreRow(strings.pillarPlan, rollup.avgPlanScore, weights.planCompletionPts),
-                PillarScoreRow(strings.pillarDeepWork, rollup.avgDeepWorkScore, weights.deepWorkPts),
-                PillarScoreRow(strings.pillarDigital, rollup.avgDigitalDisciplineScore, weights.digitalDisciplinePts),
-                PillarScoreRow(strings.pillarHealth, rollup.avgHealthScore, weights.healthPts),
-                PillarScoreRow(strings.pillarConsistency, rollup.avgConsistencyScore, weights.consistencyPts)
+                PillarScoreRow(strings.pillarPlan, rollup.avgPlanScore, weights.productivityPts),
+                PillarScoreRow(strings.pillarHealth, rollup.avgHealthScore, weights.healthPts)
             )
             val correlations = CorrelationMetrics(
                 sleepVsScore = rollup.sleepVsScoreCorrelation,
@@ -389,11 +383,8 @@ class HierarchicalReportEngine(
 
             val weights = settings.rubricWeights.normalized()
             val pillars = listOf(
-                PillarScoreRow(strings.pillarPlan, rollup.avgPlanScore, weights.planCompletionPts),
-                PillarScoreRow(strings.pillarDeepWork, rollup.avgDeepWorkScore, weights.deepWorkPts),
-                PillarScoreRow(strings.pillarDigital, rollup.avgDigitalDisciplineScore, weights.digitalDisciplinePts),
-                PillarScoreRow(strings.pillarHealth, rollup.avgHealthScore, weights.healthPts),
-                PillarScoreRow(strings.pillarConsistency, rollup.avgConsistencyScore, weights.consistencyPts)
+                PillarScoreRow(strings.pillarPlan, rollup.avgPlanScore, weights.productivityPts),
+                PillarScoreRow(strings.pillarHealth, rollup.avgHealthScore, weights.healthPts)
             )
             val correlations = CorrelationMetrics(
                 sleepVsScore = rollup.sleepVsScoreCorrelation,
@@ -525,11 +516,8 @@ class HierarchicalReportEngine(
 
             val weights = settings.rubricWeights.normalized()
             val pillars = listOf(
-                PillarScoreRow(strings.pillarPlan, rollup.avgPlanScore, weights.planCompletionPts),
-                PillarScoreRow(strings.pillarDeepWork, rollup.avgDeepWorkScore, weights.deepWorkPts),
-                PillarScoreRow(strings.pillarDigital, rollup.avgDigitalDisciplineScore, weights.digitalDisciplinePts),
-                PillarScoreRow(strings.pillarHealth, rollup.avgHealthScore, weights.healthPts),
-                PillarScoreRow(strings.pillarConsistency, rollup.avgConsistencyScore, weights.consistencyPts)
+                PillarScoreRow(strings.pillarPlan, rollup.avgPlanScore, weights.productivityPts),
+                PillarScoreRow(strings.pillarHealth, rollup.avgHealthScore, weights.healthPts)
             )
             val correlations = CorrelationMetrics(
                 sleepVsScore = rollup.sleepVsScoreCorrelation,
