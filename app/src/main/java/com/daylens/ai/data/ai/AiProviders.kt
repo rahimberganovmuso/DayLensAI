@@ -71,7 +71,7 @@ class GeminiRestProvider(
         }
 
         val primaryModel = modelProvider().trim().ifBlank { "gemini-2.5-flash" }
-        val modelsToTry = listOf(primaryModel, "gemini-2.0-flash", "gemini-1.5-flash").distinct()
+        val modelsToTry = listOf(primaryModel, "gemini-2.5-flash", "gemini-2.0-flash", "gemini-1.5-flash").distinct()
 
         var lastFailure: Throwable? = null
         for ((index, model) in modelsToTry.withIndex()) {

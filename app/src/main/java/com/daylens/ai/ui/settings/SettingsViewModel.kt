@@ -146,7 +146,8 @@ class SettingsViewModel(
             container.secretStore.setGeminiApiKey("")
             if (s.aiProviderType == AiProviderType.GEMINI) switchTo = AiProviderType.OPENAI_COMPATIBLE
         }
-        if (openAiSlot.startsWith("AIza")) {
+        val isGeminiCompatEndpoint = s.openAiBaseUrl.contains("generativelanguage.googleapis.com")
+        if (openAiSlot.startsWith("AIza") && !isGeminiCompatEndpoint) {
             if (container.secretStore.getGeminiApiKey().isBlank()) container.secretStore.setGeminiApiKey(openAiSlot)
             container.secretStore.setOpenAiApiKey("")
             if (s.aiProviderType == AiProviderType.OPENAI_COMPATIBLE) switchTo = AiProviderType.GEMINI
@@ -173,9 +174,16 @@ class SettingsViewModel(
         viewModelScope.launch {
             val trimmedKey = newApiKeyInput.trim()
             // Auto-detect provider from key prefix so an OpenAI key never gets sent to Gemini (and vice versa)
+            val isGeminiOpenAiCompatUrl =
+                openAiBaseUrl.contains("generativelanguage.googleapis.com")
             val provider = when {
                 trimmedKey.startsWith("sk-", ignoreCase = true) -> AiProviderType.OPENAI_COMPATIBLE
-                trimmedKey.startsWith("AIza", ignoreCase = true) -> AiProviderType.GEMINI
+                trimmedKey.startsWith("AIza", ignoreCase = true) ->
+                    if (selectedProvider == AiProviderType.OPENAI_COMPATIBLE && isGeminiOpenAiCompatUrl) {
+                        AiProviderType.OPENAI_COMPATIBLE
+                    } else {
+                        AiProviderType.GEMINI
+                    }
                 else -> selectedProvider
             }
             if (provider != selectedProvider) {

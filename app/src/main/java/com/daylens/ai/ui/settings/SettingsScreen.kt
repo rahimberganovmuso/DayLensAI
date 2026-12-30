@@ -373,7 +373,7 @@ private fun AiAndLanguageSection(
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                     verticalArrangement = Arrangement.spacedBy(4.dp)
                 ) {
-                    listOf("gemini-2.5-flash", "gemini-2.0-flash", "gemini-1.5-flash").forEach { preset ->
+                    listOf("gemini-3.5-flash-lite", "gemini-2.5-flash", "gemini-2.0-flash", "gemini-1.5-flash").forEach { preset ->
                         FilterChip(
                             selected = geminiModel == preset,
                             onClick = { geminiModel = preset },
@@ -394,11 +394,41 @@ private fun AiAndLanguageSection(
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                     verticalArrangement = Arrangement.spacedBy(4.dp)
                 ) {
-                    listOf("gpt-5.4-mini", "gpt-5.5", "gpt-5.5-pro", "gpt-4o-mini").forEach { preset ->
+                    listOf(
+                        "gpt-5.4-mini", "gpt-5.5", "gpt-5.5-pro", "gpt-4o-mini",
+                        "gemini-3.5-flash-lite"
+                    ).forEach { preset ->
                         FilterChip(
                             selected = openAiModel == preset,
                             onClick = { openAiModel = preset },
                             label = { Text(preset, style = MaterialTheme.typography.labelSmall) }
+                        )
+                    }
+                }
+                Text("Endpoint preset:", style = MaterialTheme.typography.labelSmall)
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    listOf(
+                        "https://api.openai.com/v1" to "OpenAI",
+                        "https://generativelanguage.googleapis.com/v1beta/openai" to "Gemini (OpenAI-compat)"
+                    ).forEach { (url, label) ->
+                        FilterChip(
+                            selected = openAiUrl.trim().trimEnd('/') == url,
+                            onClick = {
+                                openAiUrl = url
+                                if (url.contains("generativelanguage.googleapis.com") &&
+                                    !openAiModel.startsWith("gemini", ignoreCase = true)
+                                ) {
+                                    openAiModel = "gemini-3.5-flash-lite"
+                                } else if (url.contains("api.openai.com") &&
+                                    !openAiModel.startsWith("gpt", ignoreCase = true)
+                                ) {
+                                    openAiModel = "gpt-5.4-mini"
+                                }
+                            },
+                            label = { Text(label, style = MaterialTheme.typography.labelSmall) }
                         )
                     }
                 }
@@ -493,7 +523,12 @@ private fun AiAndLanguageSection(
                         if (openAiUrl.isBlank()) openAiUrl = "https://api.openai.com/v1"
                         if (openAiModel.isBlank()) openAiModel = "gpt-5.4-mini"
                     } else if (k.startsWith("AIza", ignoreCase = true)) {
-                        provider = AiProviderType.GEMINI
+                        // Keep OpenAI-Compatible provider when the Gemini OpenAI-compat endpoint is selected
+                        if (!(provider == AiProviderType.OPENAI_COMPATIBLE &&
+                                openAiUrl.contains("generativelanguage.googleapis.com"))
+                        ) {
+                            provider = AiProviderType.GEMINI
+                        }
                     }
                 },
                 label = {
