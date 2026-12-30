@@ -85,7 +85,10 @@ data class PlanCritiquePayload(
     val critiqueSummary: String,
     val flags: PlanCritiqueFlags = PlanCritiqueFlags(),
     val parsedOriginalPlan: List<AiParsedTaskJson> = emptyList(),
-    val suggestedRevisedPlan: List<AiParsedTaskJson> = emptyList()
+    val suggestedRevisedPlan: List<AiParsedTaskJson> = emptyList(),
+    val appliedVariant: String = "", // "", "SUGGESTED", "ORIGINAL", "EDITED"
+    val usedCloudAi: Boolean = false,
+    val cloudAiWarning: String? = null
 ) {
     fun validated(): PlanCritiquePayload {
         val cleanOrig = parsedOriginalPlan.map { it.normalized() }

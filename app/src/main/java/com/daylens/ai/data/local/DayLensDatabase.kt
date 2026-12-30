@@ -4,6 +4,8 @@ import android.content.Context
 import androidx.room.Database
 import androidx.room.Room
 import androidx.room.RoomDatabase
+import androidx.room.migration.Migration
+import androidx.sqlite.db.SupportSQLiteDatabase
 
 @Database(
     entities = [
@@ -18,7 +20,7 @@ import androidx.room.RoomDatabase
         SyncQueueItemEntity::class,
         DriveFolderCacheEntity::class
     ],
-    version = 1,
+    version = 2,
     exportSchema = true
 )
 abstract class DayLensDatabase : RoomDatabase() {
@@ -35,6 +37,28 @@ abstract class DayLensDatabase : RoomDatabase() {
         @Volatile
         private var INSTANCE: DayLensDatabase? = null
 
+        private val MIGRATION_1_2 = object : Migration(1, 2) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    "ALTER TABLE chat_messages ADD COLUMN channel TEXT NOT NULL DEFAULT 'PLAN_TOMORROW'"
+                )
+                db.execSQL(
+                    "CREATE INDEX IF NOT EXISTS index_chat_messages_channel ON chat_messages(channel)"
+                )
+                db.execSQL(
+                    """
+                    UPDATE chat_messages SET channel = CASE
+                        WHEN content LIKE 'Sunday Reflection:%' THEN 'SUNDAY_REFLECTION'
+                        WHEN content LIKE '%Re-plan%' OR content LIKE '%qayta rejalashtirish%' OR content LIKE '%Перепланировать%' THEN 'REPLAN_TODAY'
+                        WHEN targetPlanDate = date AND targetPlanDate != '' THEN 'PLAN_TODAY'
+                        WHEN targetPlanDate != '' THEN 'PLAN_TOMORROW'
+                        ELSE 'FREE_CHAT'
+                    END
+                    """.trimIndent()
+                )
+            }
+        }
+
         fun getInstance(context: Context): DayLensDatabase {
             return INSTANCE ?: synchronized(this) {
                 INSTANCE ?: Room.databaseBuilder(
@@ -42,6 +66,7 @@ abstract class DayLensDatabase : RoomDatabase() {
                     DayLensDatabase::class.java,
                     "daylens_ai.db"
                 )
+                    .addMigrations(MIGRATION_1_2)
                     .fallbackToDestructiveMigration(dropAllTables = true)
                     .build()
                     .also { INSTANCE = it }

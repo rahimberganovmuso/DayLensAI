@@ -85,7 +85,7 @@ interface PlanItemDao {
     @Delete
     suspend fun delete(item: PlanItemEntity)
 
-    @Query("DELETE FROM plan_items WHERE date = :date AND status = 'PENDING'")
+    @Query("DELETE FROM plan_items WHERE date = :date AND status IN ('PENDING', 'SNOOZED')")
     suspend fun deletePendingForDate(date: String)
 
     @Query("DELETE FROM plan_items WHERE date = :date")
@@ -154,8 +154,14 @@ interface ChatMessageDao {
     @Query("SELECT * FROM chat_messages ORDER BY createdAtMs ASC")
     fun observeAll(): Flow<List<ChatMessageEntity>>
 
+    @Query("SELECT * FROM chat_messages WHERE channel = :channel ORDER BY createdAtMs ASC")
+    fun observeByChannel(channel: String): Flow<List<ChatMessageEntity>>
+
     @Query("SELECT * FROM chat_messages ORDER BY createdAtMs DESC LIMIT :limit")
     suspend fun getRecent(limit: Int): List<ChatMessageEntity>
+
+    @Query("SELECT * FROM chat_messages WHERE channel = :channel ORDER BY createdAtMs DESC LIMIT :limit")
+    suspend fun getRecentByChannel(channel: String, limit: Int): List<ChatMessageEntity>
 
     @Query("SELECT * FROM chat_messages WHERE id = :id LIMIT 1")
     suspend fun getById(id: Long): ChatMessageEntity?
@@ -171,6 +177,9 @@ interface ChatMessageDao {
 
     @Update
     suspend fun update(message: ChatMessageEntity)
+
+    @Query("DELETE FROM chat_messages WHERE channel = :channel")
+    suspend fun clearChannel(channel: String)
 
     @Query("DELETE FROM chat_messages")
     suspend fun clearAll()

@@ -171,7 +171,7 @@ object NaturalLanguageActivityParser {
                 ActivityCategories.STUDY
             listOf("code", "coded", "coding", "project", "kotlin", "python", "android", "algorithm", "leetcode", "debug", "dastur", "kod", "кодил", "проект").any { l.contains(it) } ->
                 ActivityCategories.CODING
-            listOf("gym", "workout", "worked out", "run", "running", "walk", "fitness", "exercise", "swim", "zal", "mashq", "sport", "yugur", "зал", "трениров").any { l.contains(it) } ->
+            listOf("gym", "workout", "work out", "worked out", "run", "running", "walk", "fitness", "exercise", "swim", "zal", "mashq", "sport", "yugur", "зал", "трениров").any { l.contains(it) } ->
                 ActivityCategories.GYM
             listOf("scroll", "tiktok", "reels", "shorts", "wasted", "procrastinat", "instagram", "bekor", "chalg'i", "залипал").any { l.contains(it) } ->
                 ActivityCategories.WASTED

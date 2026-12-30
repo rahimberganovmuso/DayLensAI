@@ -21,6 +21,18 @@ import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 
+enum class ApiKeyVerifyStatus {
+    NOT_SET,
+    CHECKING,
+    VERIFIED,
+    INVALID
+}
+
+data class ApiKeyVerifyUi(
+    val status: ApiKeyVerifyStatus = ApiKeyVerifyStatus.NOT_SET,
+    val detail: String = "No API key configured yet."
+)
+
 data class SettingsUiState(
     val settings: AppSettings = AppSettings(),
     val permissions: SystemPermissionsState? = null,
@@ -28,6 +40,7 @@ data class SettingsUiState(
     val hasGeminiKey: Boolean = false,
     val hasOpenAiKey: Boolean = false,
     val hasPinConfigured: Boolean = false,
+    val apiVerify: ApiKeyVerifyUi = ApiKeyVerifyUi(),
     val feedbackMessage: String? = null
 )
 
@@ -37,6 +50,7 @@ class SettingsViewModel(
 
     private val permissionsFlow = MutableStateFlow<SystemPermissionsState?>(null)
     private val keyFlagsFlow = MutableStateFlow(readKeyFlags())
+    private val apiVerifyFlow = MutableStateFlow(initialVerifyState())
     private val feedbackFlow = MutableStateFlow<String?>(null)
 
     val uiState: StateFlow<SettingsUiState> = combine(
@@ -44,8 +58,8 @@ class SettingsViewModel(
         permissionsFlow,
         container.database.appUsageDao().observeRules(),
         keyFlagsFlow,
-        feedbackFlow
-    ) { settings, perms, rules, (hasGemini, hasOpenAi, hasPin), msg ->
+        combine(apiVerifyFlow, feedbackFlow) { v, f -> v to f }
+    ) { settings, perms, rules, (hasGemini, hasOpenAi, hasPin), (verifyUi, msg) ->
         SettingsUiState(
             settings = settings,
             permissions = perms,
@@ -53,6 +67,7 @@ class SettingsViewModel(
             hasGeminiKey = hasGemini,
             hasOpenAiKey = hasOpenAi,
             hasPinConfigured = hasPin,
+            apiVerify = verifyUi,
             feedbackMessage = msg
         )
     }.stateIn(
@@ -63,6 +78,28 @@ class SettingsViewModel(
 
     init {
         refreshPermissions()
+        // Automatically verify saved key on Settings open so status is never falsely green
+        viewModelScope.launch {
+            autoCorrectMisplacedSavedKeys()
+            val s = container.settingsRepository.current()
+            val hasActiveKey = when (s.aiProviderType) {
+                AiProviderType.GEMINI -> container.secretStore.getGeminiApiKey().isNotBlank()
+                AiProviderType.OPENAI_COMPATIBLE -> container.secretStore.getOpenAiApiKey().isNotBlank()
+            }
+            if (hasActiveKey) {
+                verifyCurrentAiKeyInternal(announceInBanner = false)
+            }
+        }
+    }
+
+    private fun initialVerifyState(): ApiKeyVerifyUi {
+        val hasAny = container.secretStore.getGeminiApiKey().isNotBlank() ||
+            container.secretStore.getOpenAiApiKey().isNotBlank()
+        return if (hasAny) {
+            ApiKeyVerifyUi(ApiKeyVerifyStatus.CHECKING, "Checking saved API key...")
+        } else {
+            ApiKeyVerifyUi(ApiKeyVerifyStatus.NOT_SET, "No API key configured yet.")
+        }
     }
 
     private fun readKeyFlags(): Triple<Boolean, Boolean, Boolean> {
@@ -94,28 +131,119 @@ class SettingsViewModel(
         }
     }
 
-    fun saveAiSettings(
-        provider: AiProviderType,
+    /**
+     * Moves a key saved under the wrong provider slot (e.g. OpenAI 'sk-...' key saved while
+     * Gemini was selected) into the correct slot and switches the active provider.
+     */
+    private suspend fun autoCorrectMisplacedSavedKeys() {
+        val s = container.settingsRepository.current()
+        val geminiSlot = container.secretStore.getGeminiApiKey()
+        val openAiSlot = container.secretStore.getOpenAiApiKey()
+        var switchTo: AiProviderType? = null
+
+        if (geminiSlot.startsWith("sk-")) {
+            if (openAiSlot.isBlank()) container.secretStore.setOpenAiApiKey(geminiSlot)
+            container.secretStore.setGeminiApiKey("")
+            if (s.aiProviderType == AiProviderType.GEMINI) switchTo = AiProviderType.OPENAI_COMPATIBLE
+        }
+        if (openAiSlot.startsWith("AIza")) {
+            if (container.secretStore.getGeminiApiKey().isBlank()) container.secretStore.setGeminiApiKey(openAiSlot)
+            container.secretStore.setOpenAiApiKey("")
+            if (s.aiProviderType == AiProviderType.OPENAI_COMPATIBLE) switchTo = AiProviderType.GEMINI
+        }
+        if (switchTo != null) {
+            container.settingsRepository.updateAiConfig(
+                provider = switchTo,
+                geminiModel = s.geminiModel,
+                openAiBaseUrl = s.openAiBaseUrl,
+                openAiModel = s.openAiModel
+            )
+            feedbackFlow.value = "Detected key type and switched provider to ${switchTo.displayName}."
+        }
+        keyFlagsFlow.value = readKeyFlags()
+    }
+
+    fun saveAndVerifyAiSettings(
+        selectedProvider: AiProviderType,
         geminiModel: String,
         openAiBaseUrl: String,
         openAiModel: String,
         newApiKeyInput: String
     ) {
         viewModelScope.launch {
+            val trimmedKey = newApiKeyInput.trim()
+            // Auto-detect provider from key prefix so an OpenAI key never gets sent to Gemini (and vice versa)
+            val provider = when {
+                trimmedKey.startsWith("sk-") -> AiProviderType.OPENAI_COMPATIBLE
+                trimmedKey.startsWith("AIza") -> AiProviderType.GEMINI
+                else -> selectedProvider
+            }
+            if (provider != selectedProvider) {
+                feedbackFlow.value = "Detected ${provider.displayName} key — switched provider automatically."
+            }
+
             container.settingsRepository.updateAiConfig(
                 provider = provider,
                 geminiModel = geminiModel,
-                openAiBaseUrl = openAiBaseUrl,
-                openAiModel = openAiModel
+                openAiBaseUrl = openAiBaseUrl.ifBlank { "https://api.openai.com/v1" },
+                openAiModel = openAiModel.ifBlank { "gpt-4o-mini" }
             )
-            if (newApiKeyInput.isNotBlank()) {
+            if (trimmedKey.isNotBlank()) {
                 when (provider) {
-                    AiProviderType.GEMINI -> container.secretStore.setGeminiApiKey(newApiKeyInput)
-                    AiProviderType.OPENAI_COMPATIBLE -> container.secretStore.setOpenAiApiKey(newApiKeyInput)
+                    AiProviderType.GEMINI -> container.secretStore.setGeminiApiKey(trimmedKey)
+                    AiProviderType.OPENAI_COMPATIBLE -> container.secretStore.setOpenAiApiKey(trimmedKey)
                 }
             }
+            autoCorrectMisplacedSavedKeys()
             keyFlagsFlow.value = readKeyFlags()
-            feedbackFlow.value = "AI configuration saved securely in Android Keystore."
+
+            val activeKeyExists = when (provider) {
+                AiProviderType.GEMINI -> container.secretStore.getGeminiApiKey().isNotBlank()
+                AiProviderType.OPENAI_COMPATIBLE -> container.secretStore.getOpenAiApiKey().isNotBlank() ||
+                    openAiBaseUrl.contains("localhost") || openAiBaseUrl.contains("192.168.")
+            }
+
+            if (!activeKeyExists) {
+                apiVerifyFlow.value = ApiKeyVerifyUi(
+                    status = ApiKeyVerifyStatus.NOT_SET,
+                    detail = "No API key entered for ${provider.displayName}."
+                )
+                feedbackFlow.value = "Saved provider settings, but no API key is set yet."
+                return@launch
+            }
+
+            verifyCurrentAiKeyInternal(announceInBanner = true)
+        }
+    }
+
+    fun testAiConnectionNow() {
+        viewModelScope.launch {
+            verifyCurrentAiKeyInternal(announceInBanner = true)
+        }
+    }
+
+    private suspend fun verifyCurrentAiKeyInternal(announceInBanner: Boolean) {
+        apiVerifyFlow.value = ApiKeyVerifyUi(
+            status = ApiKeyVerifyStatus.CHECKING,
+            detail = "Testing live connection with AI server..."
+        )
+        val result = container.aiProviderRouter.verifyActiveProviderConnection()
+        if (result.isValid) {
+            apiVerifyFlow.value = ApiKeyVerifyUi(
+                status = ApiKeyVerifyStatus.VERIFIED,
+                detail = result.message
+            )
+            if (announceInBanner) {
+                feedbackFlow.value = "API Key verified! ${result.message}"
+            }
+        } else {
+            apiVerifyFlow.value = ApiKeyVerifyUi(
+                status = ApiKeyVerifyStatus.INVALID,
+                detail = result.message
+            )
+            if (announceInBanner) {
+                feedbackFlow.value = "API Key check failed: ${result.message}"
+            }
         }
     }
 
@@ -125,6 +253,10 @@ class SettingsViewModel(
             AiProviderType.OPENAI_COMPATIBLE -> container.secretStore.setOpenAiApiKey("")
         }
         keyFlagsFlow.value = readKeyFlags()
+        apiVerifyFlow.value = ApiKeyVerifyUi(
+            status = ApiKeyVerifyStatus.NOT_SET,
+            detail = "Cleared ${provider.displayName} API key."
+        )
         feedbackFlow.value = "Cleared ${provider.displayName} key."
     }
 

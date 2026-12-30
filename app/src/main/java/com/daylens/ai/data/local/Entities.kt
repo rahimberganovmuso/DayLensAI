@@ -131,11 +131,12 @@ data class HealthSnapshotEntity(
 @Serializable
 @Entity(
     tableName = "chat_messages",
-    indices = [Index(value = ["date"]), Index(value = ["createdAtMs"])]
+    indices = [Index(value = ["date"]), Index(value = ["channel"]), Index(value = ["createdAtMs"])]
 )
 data class ChatMessageEntity(
     @PrimaryKey(autoGenerate = true) val id: Long = 0L,
     val date: String,
+    val channel: String = "PLAN_TOMORROW", // PLAN_TOMORROW, PLAN_TODAY, REPLAN_TODAY, FREE_CHAT, SUNDAY_REFLECTION
     val targetPlanDate: String = "",
     val role: String, // USER, ASSISTANT, SYSTEM
     val content: String,

@@ -44,7 +44,20 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
+import androidx.compose.foundation.layout.size
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.Error
+import androidx.compose.material.icons.filled.Visibility
+import androidx.compose.material.icons.filled.VisibilityOff
+import androidx.compose.material.icons.filled.Warning
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import com.daylens.ai.ui.theme.RoseDanger
+import com.daylens.ai.ui.theme.SkyInfo
 import androidx.health.connect.client.PermissionController
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
@@ -200,9 +213,10 @@ fun SettingsScreen(
             AiAndLanguageSection(
                 state = state,
                 onSelectLanguage = { viewModel.setLanguage(it) },
-                onSaveAi = { provider, gemModel, oaiUrl, oaiModel, key ->
-                    viewModel.saveAiSettings(provider, gemModel, oaiUrl, oaiModel, key)
+                onSaveAndVerifyAi = { provider, gemModel, oaiUrl, oaiModel, key ->
+                    viewModel.saveAndVerifyAiSettings(provider, gemModel, oaiUrl, oaiModel, key)
                 },
+                onTestKeyNow = { viewModel.testAiConnectionNow() },
                 onClearKey = { viewModel.clearApiKey(it) }
             )
         }
@@ -300,11 +314,13 @@ private fun PermissionChecklistRow(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun AiAndLanguageSection(
     state: SettingsUiState,
     onSelectLanguage: (AppLanguage) -> Unit,
-    onSaveAi: (AiProviderType, String, String, String, String) -> Unit,
+    onSaveAndVerifyAi: (AiProviderType, String, String, String, String) -> Unit,
+    onTestKeyNow: () -> Unit,
     onClearKey: (AiProviderType) -> Unit
 ) {
     var provider by remember(state.settings.aiProviderType) { mutableStateOf(state.settings.aiProviderType) }
@@ -312,6 +328,7 @@ private fun AiAndLanguageSection(
     var openAiUrl by remember(state.settings.openAiBaseUrl) { mutableStateOf(state.settings.openAiBaseUrl) }
     var openAiModel by remember(state.settings.openAiModel) { mutableStateOf(state.settings.openAiModel) }
     var apiKeyInput by remember { mutableStateOf("") }
+    var showKeyPlaintext by remember { mutableStateOf(false) }
 
     Card(modifier = Modifier.fillMaxWidth()) {
         Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -345,6 +362,19 @@ private fun AiAndLanguageSection(
             }
 
             if (provider == AiProviderType.GEMINI) {
+                Text("Select or type Gemini model:", style = MaterialTheme.typography.labelSmall)
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    listOf("gemini-2.5-flash", "gemini-2.0-flash", "gemini-1.5-flash").forEach { preset ->
+                        FilterChip(
+                            selected = geminiModel == preset,
+                            onClick = { geminiModel = preset },
+                            label = { Text(preset, style = MaterialTheme.typography.labelSmall) }
+                        )
+                    }
+                }
                 OutlinedTextField(
                     value = geminiModel,
                     onValueChange = { geminiModel = it },
@@ -370,33 +400,120 @@ private fun AiAndLanguageSection(
             }
 
             val keySaved = if (provider == AiProviderType.GEMINI) state.hasGeminiKey else state.hasOpenAiKey
-            Text(
-                text = if (keySaved) "API Key status: Encrypted in Android Keystore" else "API Key status: Not configured yet",
-                style = MaterialTheme.typography.labelSmall,
-                color = if (keySaved) EmeraldPrimary else AmberWarn
-            )
+            val verify = state.apiVerify
+            val statusColor = when (verify.status) {
+                ApiKeyVerifyStatus.VERIFIED -> EmeraldPrimary
+                ApiKeyVerifyStatus.INVALID -> RoseDanger
+                ApiKeyVerifyStatus.CHECKING -> SkyInfo
+                ApiKeyVerifyStatus.NOT_SET -> AmberWarn
+            }
+
+            Surface(
+                color = statusColor.copy(alpha = 0.14f),
+                shape = RoundedCornerShape(10.dp),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Row(
+                    modifier = Modifier.padding(12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    when (verify.status) {
+                        ApiKeyVerifyStatus.CHECKING -> CircularProgressIndicator(
+                            modifier = Modifier.size(18.dp),
+                            strokeWidth = 2.dp
+                        )
+                        ApiKeyVerifyStatus.VERIFIED -> Icon(
+                            Icons.Default.CheckCircle,
+                            contentDescription = null,
+                            tint = EmeraldPrimary,
+                            modifier = Modifier.size(20.dp)
+                        )
+                        ApiKeyVerifyStatus.INVALID -> Icon(
+                            Icons.Default.Error,
+                            contentDescription = null,
+                            tint = RoseDanger,
+                            modifier = Modifier.size(20.dp)
+                        )
+                        ApiKeyVerifyStatus.NOT_SET -> Icon(
+                            Icons.Default.Warning,
+                            contentDescription = null,
+                            tint = AmberWarn,
+                            modifier = Modifier.size(20.dp)
+                        )
+                    }
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = when (verify.status) {
+                                ApiKeyVerifyStatus.VERIFIED -> "API Key Verified & Active"
+                                ApiKeyVerifyStatus.INVALID -> "API Key Failed Verification"
+                                ApiKeyVerifyStatus.CHECKING -> "Verifying API Key..."
+                                ApiKeyVerifyStatus.NOT_SET -> "API Key Not Verified"
+                            },
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.Bold,
+                            color = statusColor
+                        )
+                        Text(
+                            text = verify.detail,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
+                    }
+                }
+            }
 
             OutlinedTextField(
                 value = apiKeyInput,
-                onValueChange = { apiKeyInput = it },
-                label = { Text(if (keySaved) "Replace API Key (optional)" else "Enter API Key") },
-                visualTransformation = PasswordVisualTransformation(),
+                onValueChange = { typed ->
+                    apiKeyInput = typed
+                    val k = typed.trim()
+                    // Live auto-switch provider based on pasted key format
+                    if (k.startsWith("sk-")) provider = AiProviderType.OPENAI_COMPATIBLE
+                    else if (k.startsWith("AIza")) provider = AiProviderType.GEMINI
+                },
+                label = {
+                    Text(
+                        if (keySaved) "Paste new API Key to replace saved key"
+                        else if (provider == AiProviderType.GEMINI) "Paste Gemini API Key (starts with AIza...)"
+                        else "Paste OpenAI-Compatible API Key (sk-...)"
+                    )
+                },
+                visualTransformation = if (showKeyPlaintext) VisualTransformation.None else PasswordVisualTransformation(),
+                trailingIcon = {
+                    IconButton(onClick = { showKeyPlaintext = !showKeyPlaintext }) {
+                        Icon(
+                            imageVector = if (showKeyPlaintext) Icons.Default.VisibilityOff else Icons.Default.Visibility,
+                            contentDescription = "Toggle key visibility"
+                        )
+                    }
+                },
                 singleLine = true,
                 modifier = Modifier.fillMaxWidth()
             )
 
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
                 Button(
                     onClick = {
-                        onSaveAi(provider, geminiModel, openAiUrl, openAiModel, apiKeyInput)
+                        onSaveAndVerifyAi(provider, geminiModel, openAiUrl, openAiModel, apiKeyInput)
                         apiKeyInput = ""
-                    }
+                    },
+                    enabled = verify.status != ApiKeyVerifyStatus.CHECKING
                 ) {
-                    Text("Save AI Config")
+                    Text("Save & Verify Key")
                 }
                 if (keySaved) {
+                    OutlinedButton(
+                        onClick = onTestKeyNow,
+                        enabled = verify.status != ApiKeyVerifyStatus.CHECKING
+                    ) {
+                        Text("Test Key")
+                    }
                     TextButton(onClick = { onClearKey(provider) }) {
-                        Text("Clear Key")
+                        Text("Clear")
                     }
                 }
             }

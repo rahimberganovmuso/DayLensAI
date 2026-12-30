@@ -132,37 +132,219 @@ class AiCoachService(
                     "Plan tasks missing"
                 }
             }
-        ).map { it.copy(targetDate = targetDate.toString()).validated() }
-            .getOrElse { offlineFallback() }
+        ).map {
+            it.copy(
+                targetDate = targetDate.toString(),
+                usedCloudAi = true,
+                cloudAiWarning = null
+            ).validated()
+        }.getOrElse { err ->
+            offlineFallback().copy(
+                usedCloudAi = false,
+                cloudAiWarning = "Cloud AI unavailable (${err.message ?: "check API key in Settings"}) — generated with offline planner."
+            )
+        }
     }
 
     suspend fun replanRestOfDay(
         date: LocalDate = LocalDate.now(),
-        now: LocalTime = LocalTime.now()
+        now: LocalTime = LocalTime.now(),
+        extraUserConstraint: String = ""
     ): PlanCritiquePayload {
         val settings = settingsRepository.current()
         val lang = settings.language
         val existingPlans = db.planItemDao().getByDate(date.toString())
         val remaining = existingPlans.filter {
             val st = PlanStatus.fromString(it.status)
-            st == PlanStatus.PENDING || st == PlanStatus.SNOOZED
+            (st == PlanStatus.PENDING || st == PlanStatus.SNOOZED) &&
+                !it.title.startsWith("Current time is", ignoreCase = true) &&
+                !it.title.startsWith("My schedule broke down", ignoreCase = true) &&
+                !it.title.startsWith("Re-plan ONLY", ignoreCase = true)
         }
 
-        val promptDescription = if (remaining.isEmpty()) {
-            "Current time is ${"%02d:%02d".format(now.hour, now.minute)}. My schedule broke down and I have no remaining tasks scheduled—propose a realistic focused recovery schedule for the rest of today until ${settings.lateNightStartHour}:00."
-        } else {
-            val tasksDesc = remaining.joinToString("; ") {
-                "${it.title} (${it.durationMinutes}m, ${it.priority}, originally ${Formatters.formatEpochTime(it.startTimeMs)})"
+        val todaySummary = db.dailySummaryDao().getByDate(date.toString())
+        val fallback = {
+            buildDeterministicReplanFallback(
+                date = date,
+                now = now,
+                remaining = remaining,
+                extraConstraint = extraUserConstraint,
+                lang = lang,
+                lateStartHour = settings.lateNightStartHour
+            )
+        }
+
+        if (todaySummary?.isPrivateDay == true) {
+            return fallback()
+        }
+
+        val systemPrompt = """
+            You are DayLens AI Coach. ${languageInstruction(lang)}
+            The user's schedule broke down at ${"%02d:%02d".format(now.hour, now.minute)} on $date.
+            Re-schedule remaining tasks realistically between ${"%02d:%02d".format(now.hour, now.minute)} and ${"%02d:00".format(settings.lateNightStartHour)} with 15m recovery buffers, deferring low-priority overflow.
+            Return ONLY valid JSON matching PlanCritiquePayload:
+            {
+              "targetDate": "$date",
+              "isPlanRealistic": true,
+              "critiqueSummary": "...",
+              "flags": {"overbookedWarning": null, "missingBreaksWarning": null, "sleepProtectionWarning": null, "lowHealthWarning": null, "distractionRiskWarning": null},
+              "parsedOriginalPlan": [{"title":"...","startTime":"HH:mm","endTime":"HH:mm","durationMinutes":60,"priority":"HIGH","category":"Study/University"}],
+              "suggestedRevisedPlan": [{"title":"...","startTime":"HH:mm","endTime":"HH:mm","durationMinutes":60,"priority":"HIGH","category":"Study/University"}]
             }
-            "Current time is ${"%02d:%02d".format(now.hour, now.minute)}. My schedule broke down. Re-plan ONLY the remaining tasks realistically from now until ${"%02d:00".format(settings.lateNightStartHour)} with buffer breaks, trimming or deferring low-priority overflow: $tasksDesc"
+        """.trimIndent()
+
+        val tasksDesc = if (remaining.isEmpty()) {
+            "No remaining tasks in DB."
+        } else {
+            remaining.joinToString("\n") {
+                "- ${it.title} (${it.durationMinutes}m, priority=${it.priority}, category=${it.category}, originally ${Formatters.formatEpochTime(it.startTimeMs)})"
+            }
+        }
+        val userPrompt = "Remaining tasks:\n$tasksDesc\nUser note: ${extraUserConstraint.ifBlank { "None" }}"
+
+        return router.completeValidatedJson(
+            systemPrompt = systemPrompt,
+            userPrompt = userPrompt,
+            serializer = PlanCritiquePayload.serializer(),
+            validator = { require(it.suggestedRevisedPlan.isNotEmpty()) { "Empty revised plan" } }
+        ).map {
+            it.copy(
+                targetDate = date.toString(),
+                usedCloudAi = true,
+                cloudAiWarning = null
+            ).validated()
+        }.getOrElse { err ->
+            fallback().copy(
+                usedCloudAi = false,
+                cloudAiWarning = "Cloud AI unavailable (${err.message ?: "check API key in Settings"}) — generated with offline scheduler."
+            )
+        }
+    }
+
+    private fun buildDeterministicReplanFallback(
+        date: LocalDate,
+        now: LocalTime,
+        remaining: List<PlanItemEntity>,
+        extraConstraint: String,
+        lang: AppLanguage,
+        lateStartHour: Int
+    ): PlanCritiquePayload {
+        // Round current time up to next 15-min slot
+        val roundedMin = ((now.minute / 15) + 1) * 15
+        var cursor = if (roundedMin >= 60) {
+            now.plusHours(1).withMinute(0).withSecond(0).withNano(0)
+        } else {
+            now.withMinute(roundedMin).withSecond(0).withNano(0)
+        }
+        val cutoff = LocalTime.of(lateStartHour.coerceIn(20, 23), 0)
+
+        val customParsed = if (extraConstraint.isNotBlank()) {
+            NaturalLanguageActivityParser.parseOffline(extraConstraint, defaultNow = cursor.plusHours(1))
+        } else emptyList()
+
+        val origList = when {
+            customParsed.isNotEmpty() -> customParsed.map {
+                AiParsedTaskJson(it.title, it.startTime, it.endTime, 60, "HIGH", it.category).normalized()
+            }
+            remaining.isNotEmpty() -> remaining.map {
+                AiParsedTaskJson(
+                    title = it.title,
+                    startTime = Formatters.formatEpochTime(it.startTimeMs),
+                    endTime = Formatters.formatEpochTime(it.endTimeMs),
+                    durationMinutes = it.durationMinutes,
+                    priority = it.priority,
+                    category = it.category
+                ).normalized()
+            }
+            else -> emptyList()
         }
 
-        return critiqueAndBuildPlan(targetDate = date, userPlanText = promptDescription)
+        val revised = mutableListOf<AiParsedTaskJson>()
+        var deferredCount = 0
+
+        if (origList.isNotEmpty()) {
+            val prioritized = origList.sortedBy {
+                when (PlanPriority.fromString(it.priority)) {
+                    PlanPriority.HIGH -> 0
+                    PlanPriority.MEDIUM -> 1
+                    PlanPriority.LOW -> 2
+                }
+            }
+            for (task in prioritized) {
+                if (!cursor.isBefore(cutoff.minusMinutes(25))) {
+                    deferredCount++
+                    continue
+                }
+                val availMin = ((cutoff.toSecondOfDay() - cursor.toSecondOfDay()) / 60).coerceAtLeast(25)
+                val dur = task.durationMinutes.coerceIn(25, 90).coerceAtMost(availMin)
+                val end = cursor.plusMinutes(dur.toLong())
+                revised += task.copy(
+                    startTime = "%02d:%02d".format(cursor.hour, cursor.minute),
+                    endTime = "%02d:%02d".format(end.hour, end.minute),
+                    durationMinutes = dur
+                ).normalized()
+                cursor = end.plusMinutes(15) // 15m recovery buffer
+            }
+        } else {
+            // Sensible remaining-day blocks starting from `cursor`
+            if (cursor.isBefore(cutoff.minusMinutes(45))) {
+                val focusEnd = minOf(cursor.plusMinutes(60), cutoff.minusMinutes(30))
+                revised += AiParsedTaskJson(
+                    title = when (lang) {
+                        AppLanguage.UZ -> "Asosiy fokus bloki"
+                        AppLanguage.RU -> "Главный фокус-блок"
+                        AppLanguage.EN -> "Priority Focus Block"
+                    },
+                    startTime = "%02d:%02d".format(cursor.hour, cursor.minute),
+                    endTime = "%02d:%02d".format(focusEnd.hour, focusEnd.minute),
+                    durationMinutes = ((focusEnd.toSecondOfDay() - cursor.toSecondOfDay()) / 60).coerceAtLeast(25),
+                    priority = PlanPriority.HIGH.name,
+                    category = ActivityCategories.STUDY
+                ).normalized()
+                cursor = focusEnd.plusMinutes(10)
+            }
+            if (cursor.isBefore(cutoff.minusMinutes(15))) {
+                val walkEnd = minOf(cursor.plusMinutes(25), cutoff)
+                revised += AiParsedTaskJson(
+                    title = when (lang) {
+                        AppLanguage.UZ -> "Kechki yurish va kun yakuni"
+                        AppLanguage.RU -> "Вечерняя прогулка и итоги дня"
+                        AppLanguage.EN -> "Evening Walk & Wind-Down"
+                    },
+                    startTime = "%02d:%02d".format(cursor.hour, cursor.minute),
+                    endTime = "%02d:%02d".format(walkEnd.hour, walkEnd.minute),
+                    durationMinutes = ((walkEnd.toSecondOfDay() - cursor.toSecondOfDay()) / 60).coerceAtLeast(15),
+                    priority = PlanPriority.MEDIUM.name,
+                    category = ActivityCategories.GYM
+                ).normalized()
+            }
+        }
+
+        val summary = when (lang) {
+            AppLanguage.UZ -> "Soat ${"%02d:%02d".format(now.hour, now.minute)} dan ${"%02d:00".format(cutoff.hour)} gacha ${revised.size} ta vazifa 15 daqiqalik tanaffuslar bilan qayta joylashtirildi" +
+                if (deferredCount > 0) " ($deferredCount ta vazifa uyquni himoya qilish uchun ertaga qoldirildi)." else "."
+            AppLanguage.RU -> "С ${"%02d:%02d".format(now.hour, now.minute)} до ${"%02d:00".format(cutoff.hour)} перепланировано задач: ${revised.size} (с 15-мин буферами)" +
+                if (deferredCount > 0) ", отложено на завтра ради сна: $deferredCount." else "."
+            AppLanguage.EN -> "Re-scheduled ${revised.size} block(s) from ${"%02d:%02d".format(now.hour, now.minute)} until ${"%02d:00".format(cutoff.hour)} with 15m recovery buffers" +
+                if (deferredCount > 0) " (deferred $deferredCount overflow task(s) to protect sleep)." else "."
+        }
+
+        return PlanCritiquePayload(
+            targetDate = date.toString(),
+            isPlanRealistic = deferredCount == 0,
+            critiqueSummary = summary,
+            flags = PlanCritiqueFlags(
+                overbookedWarning = if (deferredCount > 0) "$deferredCount overflow task(s) deferred to tomorrow to protect ${"%02d:00".format(cutoff.hour)} sleep cutoff." else null
+            ),
+            parsedOriginalPlan = origList.ifEmpty { revised },
+            suggestedRevisedPlan = revised
+        ).validated()
     }
 
     suspend fun chatWithCoach(
         userMessage: String,
-        date: LocalDate = LocalDate.now()
+        date: LocalDate = LocalDate.now(),
+        channel: String = "FREE_CHAT"
     ): String {
         val settings = settingsRepository.current()
         val lang = settings.language
@@ -177,7 +359,7 @@ class AiCoachService(
             }
         }
 
-        val recentMessages = db.chatMessageDao().getRecent(6).reversed()
+        val recentMessages = db.chatMessageDao().getRecentByChannel(channel, 6).reversed()
             .joinToString("\n") { "${it.role}: ${it.content.take(240)}" }
 
         val contextBlock = if (summary != null) {
@@ -216,7 +398,7 @@ class AiCoachService(
             Provide a sharp weekly coaching synthesis: celebrate the win, diagnose the root cause of the time leak, align tasks with the energy pattern, and sharpen the 3 goals into concrete daily rules.
         """.trimIndent()
 
-        return chatWithCoach(prompt)
+        return chatWithCoach(prompt, channel = "SUNDAY_REFLECTION")
     }
 
     fun buildDeterministicCritiqueFallback(

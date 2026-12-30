@@ -3,6 +3,11 @@ package com.daylens.ai
 import android.os.Bundle
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.consumeWindowInsets
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.isImeVisible
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Analytics
@@ -68,12 +73,16 @@ class MainActivity : FragmentActivity() {
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun DayLensMainShell(container: AppContainer) {
     val navController = rememberNavController()
     val navBackStackEntry by navController.currentBackStackEntryAsState()
     val currentRoute = navBackStackEntry?.destination?.route ?: BottomTab.TODAY.route
     val scope = rememberCoroutineScope()
+    val isImeVisible = WindowInsets.isImeVisible
+
+    val todayVm: TodayViewModel = viewModel(factory = TodayViewModel.factory(container))
 
     fun navigateTab(tab: BottomTab) {
         navController.navigate(tab.route) {
@@ -87,14 +96,16 @@ fun DayLensMainShell(container: AppContainer) {
 
     Scaffold(
         bottomBar = {
-            NavigationBar {
-                BottomTab.entries.forEach { tab ->
-                    NavigationBarItem(
-                        selected = currentRoute == tab.route,
-                        onClick = { navigateTab(tab) },
-                        icon = { Icon(tab.icon, contentDescription = tab.title) },
-                        label = { Text(tab.title) }
-                    )
+            if (!isImeVisible) {
+                NavigationBar {
+                    BottomTab.entries.forEach { tab ->
+                        NavigationBarItem(
+                            selected = currentRoute == tab.route,
+                            onClick = { navigateTab(tab) },
+                            icon = { Icon(tab.icon, contentDescription = tab.title) },
+                            label = { Text(tab.title) }
+                        )
+                    }
                 }
             }
         }
@@ -102,19 +113,30 @@ fun DayLensMainShell(container: AppContainer) {
         NavHost(
             navController = navController,
             startDestination = BottomTab.TODAY.route,
-            modifier = Modifier.padding(innerPadding)
+            modifier = Modifier
+                .padding(innerPadding)
+                .consumeWindowInsets(innerPadding)
+                .imePadding()
         ) {
             composable(BottomTab.TODAY.route) {
-                val vm: TodayViewModel = viewModel(factory = TodayViewModel.factory(container))
                 TodayScreen(
-                    viewModel = vm,
+                    viewModel = todayVm,
                     onNavigateToSettings = { navigateTab(BottomTab.SETTINGS) },
                     onNavigateToCoach = { navigateTab(BottomTab.COACH) }
                 )
             }
             composable(BottomTab.COACH.route) {
                 val vm: CoachViewModel = viewModel(factory = CoachViewModel.factory(container))
-                CoachScreen(viewModel = vm)
+                CoachScreen(
+                    viewModel = vm,
+                    onOpenScheduleOnTodayTab = { targetDate ->
+                        todayVm.selectDate(targetDate)
+                        navigateTab(BottomTab.TODAY)
+                    },
+                    onOpenAiSettings = {
+                        navigateTab(BottomTab.SETTINGS)
+                    }
+                )
             }
             composable(BottomTab.REPORTS.route) {
                 ReportsScreen(

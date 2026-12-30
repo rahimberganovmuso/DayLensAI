@@ -31,6 +31,20 @@ interface AiProvider {
     ): Result<String>
 }
 
+private fun extractApiErrorMessage(rawBody: String, httpCode: Int, providerLabel: String): String {
+    val parsedMsg = runCatching {
+        val obj = Json.parseToJsonElement(rawBody).jsonObject
+        obj["error"]?.jsonObject?.get("message")?.jsonPrimitive?.content
+            ?: obj["message"]?.jsonPrimitive?.content
+    }.getOrNull()
+
+    return if (!parsedMsg.isNullOrBlank()) {
+        "$providerLabel HTTP $httpCode: $parsedMsg"
+    } else {
+        "$providerLabel HTTP $httpCode: ${rawBody.take(180).ifBlank { "Request rejected" }}"
+    }
+}
+
 class GeminiRestProvider(
     private val httpClient: OkHttpClient,
     private val modelProvider: suspend () -> String,
@@ -46,13 +60,42 @@ class GeminiRestProvider(
         userPrompt: String,
         expectJson: Boolean
     ): Result<String> = withContext(Dispatchers.IO) {
-        val apiKey = apiKeyProvider()
+        val apiKey = apiKeyProvider().trim()
         if (apiKey.isBlank()) {
-            return@withContext Result.failure(IllegalStateException("Gemini API key is not configured"))
+            return@withContext Result.failure(IllegalStateException("Gemini API key is not set in Settings"))
         }
-        val model = modelProvider().trim().ifBlank { "gemini-2.5-flash" }
-        val url = "https://generativelanguage.googleapis.com/v1beta/models/$model:generateContent"
+        if (apiKey.startsWith("sk-", ignoreCase = true)) {
+            return@withContext Result.failure(
+                IllegalArgumentException("Key starts with 'sk-' (OpenAI/OpenRouter/DeepSeek key), but Google Gemini is selected. Switch provider to OpenAI-Compatible REST or enter a Gemini 'AIza...' key.")
+            )
+        }
 
+        val primaryModel = modelProvider().trim().ifBlank { "gemini-2.5-flash" }
+        val modelsToTry = listOf(primaryModel, "gemini-2.0-flash", "gemini-1.5-flash").distinct()
+
+        var lastFailure: Throwable? = null
+        for ((index, model) in modelsToTry.withIndex()) {
+            val attempt = callGeminiModel(apiKey, model, systemPrompt, userPrompt, expectJson)
+            if (attempt.isSuccess) return@withContext attempt
+            val err = attempt.exceptionOrNull()
+            lastFailure = err
+            // Only try fallback model if primary model returned HTTP 404 (model name unavailable for key tier)
+            val msg = err?.message.orEmpty()
+            if (!(index == 0 && msg.contains("HTTP 404"))) {
+                break
+            }
+        }
+        Result.failure(lastFailure ?: IllegalStateException("Gemini request failed"))
+    }
+
+    private fun callGeminiModel(
+        apiKey: String,
+        model: String,
+        systemPrompt: String,
+        userPrompt: String,
+        expectJson: Boolean
+    ): Result<String> = runCatching {
+        val url = "https://generativelanguage.googleapis.com/v1beta/models/$model:generateContent"
         val bodyJson = buildJsonObject {
             put("systemInstruction", buildJsonObject {
                 put("parts", buildJsonArray {
@@ -75,28 +118,25 @@ class GeminiRestProvider(
             })
         }.toString()
 
-        runCatching {
-            val req = Request.Builder()
-                .url(url)
-                .addHeader("x-goog-api-key", apiKey)
-                .addHeader("Content-Type", "application/json")
-                .post(bodyJson.toRequestBody(JSON_MEDIA_TYPE))
-                .build()
+        val req = Request.Builder()
+            .url(url)
+            .addHeader("x-goog-api-key", apiKey)
+            .addHeader("Content-Type", "application/json")
+            .post(bodyJson.toRequestBody(JSON_MEDIA_TYPE))
+            .build()
 
-            httpClient.newCall(req).execute().use { resp ->
-                val respText = resp.body.string()
-                if (!resp.isSuccessful) {
-                    throw IllegalStateException("Gemini HTTP ${resp.code}: ${respText.take(240)}")
-                }
-                val root = Json.parseToJsonElement(respText).jsonObject
-                val candidates: JsonArray = root["candidates"]?.jsonArray
-                    ?: throw IllegalStateException("Gemini returned no candidates")
-                val firstContent = candidates.firstOrNull()?.jsonObject?.get("content")?.jsonObject
-                val parts = firstContent?.get("parts")?.jsonArray
-                val text = parts?.firstOrNull()?.jsonObject?.get("text")?.jsonPrimitive?.content
-                    ?: throw IllegalStateException("Gemini response had empty text")
-                text
+        httpClient.newCall(req).execute().use { resp ->
+            val respText = resp.body.string()
+            if (!resp.isSuccessful) {
+                throw IllegalStateException(extractApiErrorMessage(respText, resp.code, "Gemini ($model)"))
             }
+            val root = Json.parseToJsonElement(respText).jsonObject
+            val candidates: JsonArray = root["candidates"]?.jsonArray
+                ?: throw IllegalStateException("Gemini returned no candidates")
+            val firstContent = candidates.firstOrNull()?.jsonObject?.get("content")?.jsonObject
+            val parts = firstContent?.get("parts")?.jsonArray
+            parts?.firstOrNull()?.jsonObject?.get("text")?.jsonPrimitive?.content
+                ?: throw IllegalStateException("Gemini response had empty text")
         }
     }
 
@@ -114,11 +154,7 @@ class OpenAiCompatibleProvider(
 
     override val providerName: String = "OpenAI-Compatible"
 
-    override fun isConfigured(): Boolean {
-        // Local endpoints (e.g. Ollama / LM Studio on LAN/localhost) may work without an API key,
-        // while cloud endpoints require a key.
-        return apiKeyProvider().isNotBlank()
-    }
+    override fun isConfigured(): Boolean = apiKeyProvider().isNotBlank()
 
     override suspend fun complete(
         systemPrompt: String,
@@ -126,14 +162,22 @@ class OpenAiCompatibleProvider(
         expectJson: Boolean
     ): Result<String> = withContext(Dispatchers.IO) {
         val baseUrl = baseUrlProvider().trim().trimEnd('/').ifBlank { "https://api.openai.com/v1" }
-        val isLocalEndpoint = baseUrl.contains("localhost") || baseUrl.contains("127.0.0.1") || baseUrl.contains("10.0.2.2") || baseUrl.contains("192.168.")
-        val apiKey = apiKeyProvider()
+        val isLocalEndpoint = baseUrl.contains("localhost") ||
+            baseUrl.contains("127.0.0.1") ||
+            baseUrl.contains("10.0.2.2") ||
+            baseUrl.contains("192.168.")
+        val apiKey = apiKeyProvider().trim()
         if (apiKey.isBlank() && !isLocalEndpoint) {
-            return@withContext Result.failure(IllegalStateException("OpenAI-compatible API key is not configured"))
+            return@withContext Result.failure(IllegalStateException("OpenAI-compatible API key is not set in Settings"))
+        }
+        if (apiKey.startsWith("AIza") && baseUrl.contains("api.openai.com")) {
+            return@withContext Result.failure(
+                IllegalArgumentException("Key starts with 'AIza...' (Google Gemini key), but OpenAI endpoint is selected. Switch provider to Google Gemini API.")
+            )
         }
 
         val model = modelProvider().trim().ifBlank { "gpt-4o-mini" }
-        val url = "$baseUrl/chat/completions"
+        val url = if (baseUrl.endsWith("/chat/completions")) baseUrl else "$baseUrl/chat/completions"
 
         val bodyJson = buildJsonObject {
             put("model", model)
@@ -167,15 +211,14 @@ class OpenAiCompatibleProvider(
             httpClient.newCall(builder.build()).execute().use { resp ->
                 val respText = resp.body.string()
                 if (!resp.isSuccessful) {
-                    throw IllegalStateException("OpenAI HTTP ${resp.code}: ${respText.take(240)}")
+                    throw IllegalStateException(extractApiErrorMessage(respText, resp.code, "OpenAI ($model)"))
                 }
                 val root: JsonObject = Json.parseToJsonElement(respText).jsonObject
                 val choices = root["choices"]?.jsonArray
                     ?: throw IllegalStateException("OpenAI response had no choices")
                 val msg = choices.firstOrNull()?.jsonObject?.get("message")?.jsonObject
-                val content = (msg?.get("content") as? JsonPrimitive)?.content
+                (msg?.get("content") as? JsonPrimitive)?.content
                     ?: throw IllegalStateException("OpenAI response had empty content")
-                content
             }
         }
     }
@@ -184,6 +227,12 @@ class OpenAiCompatibleProvider(
         private val JSON_MEDIA_TYPE = "application/json; charset=utf-8".toMediaType()
     }
 }
+
+data class ApiVerificationResult(
+    val isValid: Boolean,
+    val message: String,
+    val latencyMs: Long = 0L
+)
 
 class AiProviderRouter(
     private val settingsRepository: SettingsRepository,
@@ -211,9 +260,40 @@ class AiProviderRouter(
     }
 
     /**
-     * Executes a structured JSON completion with strict kotlinx.serialization validation
-     * and one automatic schema-repair retry if the first response fails validation.
+     * Performs a real live network check against the selected AI provider & stored API key.
      */
+    suspend fun verifyActiveProviderConnection(): ApiVerificationResult {
+        val settings = settingsRepository.current()
+        val provider = activeProvider()
+        val modelLabel = when (settings.aiProviderType) {
+            AiProviderType.GEMINI -> settings.geminiModel
+            AiProviderType.OPENAI_COMPATIBLE -> settings.openAiModel
+        }
+        val startMs = System.currentTimeMillis()
+        val res = provider.complete(
+            systemPrompt = "You are a connectivity check. Reply with the single word OK.",
+            userPrompt = "Ping",
+            expectJson = false
+        )
+        val elapsed = (System.currentTimeMillis() - startMs).coerceAtLeast(1L)
+        return res.fold(
+            onSuccess = {
+                ApiVerificationResult(
+                    isValid = true,
+                    message = "Verified & active (${provider.providerName} · $modelLabel · ${elapsed}ms)",
+                    latencyMs = elapsed
+                )
+            },
+            onFailure = { err ->
+                ApiVerificationResult(
+                    isValid = false,
+                    message = err.message ?: "Connection failed (${err.javaClass.simpleName})",
+                    latencyMs = elapsed
+                )
+            }
+        )
+    }
+
     suspend fun <T> completeValidatedJson(
         systemPrompt: String,
         userPrompt: String,
@@ -234,7 +314,6 @@ class AiProviderRouter(
             }
         if (parsedFirst.isSuccess) return parsedFirst
 
-        // 1x Automatic JSON Repair Retry
         val errorMsg = parsedFirst.exceptionOrNull()?.message ?: "Invalid JSON format"
         val repairPrompt = """
             Your previous output failed strict JSON validation ($errorMsg).
